@@ -1,0 +1,29 @@
+{
+  "model_path": "models\\siamese_model.keras",
+  "encoder_path": "models\\siamese_encoder.keras",
+  "input_shape": [
+    128,
+    128,
+    10
+  ],
+  "num_classes": 9,
+  "class_names": {
+    "0": "Water",
+    "1": "Trees",
+    "2": "Grass",
+    "3": "Flooded Vegetation",
+    "4": "Crops",
+    "5": "Shrub & Scrub",
+    "6": "Built Area",
+    "7": "Bare Ground",
+    "8": "Snow & Ice"
+  },
+  "trained_at": "2026-06-18T14:38:32.384219+00:00",
+  "epochs_trained": 16,
+  "final_val_loss": 1.6284000873565674,
+  "patch_size": 128,
+  "val_before_class_accuracy": 0.7816948294639587,
+  "val_after_class_accuracy": 0.7535879015922546,
+  "val_change_output_accuracy": 0.8333787322044373,
+  "val_classification_accuracy": 0.7676
+}

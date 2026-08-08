@@ -1,0 +1,60 @@
+{
+  "completed_at": "2026-06-18T19:09:16.845291+00:00",
+  "years": [
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "models": {
+    "siamese": {
+      "model_path": "models\\siamese_model.keras",
+      "encoder_path": "models\\siamese_encoder.keras",
+      "input_shape": [
+        128,
+        128,
+        10
+      ],
+      "num_classes": 9,
+      "class_names": {
+        "0": "Water",
+        "1": "Trees",
+        "2": "Grass",
+        "3": "Flooded Vegetation",
+        "4": "Crops",
+        "5": "Shrub & Scrub",
+        "6": "Built Area",
+        "7": "Bare Ground",
+        "8": "Snow & Ice"
+      },
+      "trained_at": "2026-06-18T14:38:32.384219+00:00",
+      "epochs_trained": 16,
+      "final_val_loss": 1.6284000873565674,
+      "patch_size": 128,
+      "val_before_class_accuracy": 0.7816948294639587,
+      "val_after_class_accuracy": 0.7535879015922546,
+      "val_change_output_accuracy": 0.8333787322044373,
+      "val_classification_accuracy": 0.7676
+    },
+    "unet": {
+      "model_path": "models\\unet_model.keras",
+      "input_channels": 20,
+      "patch_size": 128,
+      "trained_at": "2026-06-18T19:09:16.681288+00:00",
+      "epochs_trained": 25,
+      "final_val_loss": 0.7423515319824219,
+      "mean_iou": 0.3102165831434647,
+      "mean_f1": 0.45835723120117156,
+      "pos_weight": 6.619718731112773,
+      "val_accuracy": 0.8058837056159973,
+      "val_precision": 0.4529000520706177,
+      "val_recall": 0.687481164932251,
+      "val_auc": 0.8548118472099304
+    }
+  }
+}

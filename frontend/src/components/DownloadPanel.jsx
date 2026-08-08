@@ -1,0 +1,261 @@
+/**
+ * DownloadPanel.jsx
+ * ====================
+ * Three real, working client-side exports — no server round-trip needed:
+ *   1. Change Map        -> decodes the existing base64 PNG already in
+ *                            result.maps.changeMap and triggers a download
+ *   2. Transition Report  -> builds a CSV from result.transition_stats
+ *   3. Analysis Summary    -> builds a one-page PDF (via jsPDF) with the
+ *                            key metrics, NDVI/NDBI evidence, and top
+ *                            transitions
+ */
+
+import { useState } from "react";
+import { motion } from "framer-motion";
+import { Download, FileImage, FileSpreadsheet, FileText, Check } from "lucide-react";
+
+function triggerDownload(href, filename) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function downloadChangeMap(result) {
+  const dataUrl = result?.maps?.changeMap;
+  if (!dataUrl) return false;
+  triggerDownload(dataUrl, `change-map_${result.year_start}-${result.year_end}.png`);
+  return true;
+}
+
+function downloadTransitionCSV(result) {
+  const rows = result?.transition_stats || [];
+  if (!rows.length) return false;
+
+  const header = ["Rank", "From Class", "To Class", "Pixel Count", "Area (ha)", "% of Changed Pixels"];
+  const totalChanged = result.changed_pixels || 1;
+  const lines = [header.join(",")];
+
+  rows.forEach((t, i) => {
+    const areaHa = (t.pixel_count * 100) / 10_000;
+    const pct = (t.pixel_count / totalChanged) * 100;
+    lines.push([
+      i + 1,
+      `"${t.from_name}"`,
+      `"${t.to_name}"`,
+      t.pixel_count,
+      areaHa.toFixed(2),
+      pct.toFixed(2),
+    ].join(","));
+  });
+
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, `transition-report_${result.year_start}-${result.year_end}.csv`);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+async function downloadSummaryPDF(result) {
+  const { jsPDF } = await import("jspdf");
+  const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const margin = 48;
+  let y = margin;
+
+  const heading = (text, size = 16) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(size);
+    doc.setTextColor(20, 20, 20);
+    doc.text(text, margin, y);
+    y += size * 1.1;
+  };
+  const line = (label, value, size = 11) => {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(size);
+    doc.setTextColor(60, 60, 60);
+    doc.text(`${label}:`, margin, y);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(20, 20, 20);
+    doc.text(String(value), margin + 170, y);
+    y += size * 1.5;
+  };
+  const rule = () => {
+    doc.setDrawColor(220, 220, 220);
+    doc.line(margin, y, 595 - margin, y);
+    y += 14;
+  };
+
+  heading("GeoTemporal AI — Change Detection Report", 18);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(120, 120, 120);
+  doc.text(`Analysis period: ${result.year_start} -> ${result.year_end}`, margin, y);
+  y += 24;
+  rule();
+
+  heading("Summary", 13);
+  line("Change Detected", result.change_detected ? "Yes" : "No");
+  line("Dominant Change Type", result.dominant_change_type || "N/A");
+  line("Risk Level", result.risk_level || "N/A");
+  line("Change Severity", result.change_severity || "N/A");
+  line("Spatial Confidence Score", `${result.mean_confidence}%`);
+  line("Changed Area", `${result.area_ha?.toFixed(2)} ha (${(result.area_m2 / 1_000_000).toFixed(3)} km^2)`);
+  line("Scene Centre", result.center_lat && result.center_lon
+    ? `${result.center_lat.toFixed(4)} N, ${result.center_lon.toFixed(4)} E`
+    : "N/A");
+  y += 6;
+  rule();
+
+  heading("Spectral Evidence", 13);
+  line("NDVI Change", `${(result.ndvi_change * 100).toFixed(1)}%`);
+  line("NDBI Change", `${(result.ndbi_change * 100).toFixed(1)}%`);
+  if (result.verification) {
+    line("Spectrally Verified", `${result.verification.strongly_verified_pct}%`);
+    line("Confidence After Verification", `${result.verification.mean_confidence_after_pct}%`);
+  }
+  y += 6;
+  rule();
+
+  heading("Top Land-Use Transitions", 13);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  (result.transition_stats || []).slice(0, 8).forEach((t, i) => {
+    const areaHa = (t.pixel_count * 100) / 10_000;
+    doc.setTextColor(60, 60, 60);
+    doc.text(`${i + 1}. ${t.from_name} -> ${t.to_name}`, margin, y);
+    doc.setFont("helvetica", "bold");
+    doc.text(`${areaHa.toFixed(1)} ha`, 595 - margin - 50, y);
+    doc.setFont("helvetica", "normal");
+    y += 16;
+  });
+
+  y += 10;
+  rule();
+  heading("Model Reliability", 13);
+  const r = result.model_reliability || {};
+  if (r.siamese_val_accuracy != null) line("Siamese Validation Accuracy", `${r.siamese_val_accuracy}%`);
+  if (r.unet_mean_iou != null) line("U-Net Validation IoU", `${r.unet_mean_iou}%`);
+  if (r.unet_mean_f1 != null) line("U-Net Validation F1", `${r.unet_mean_f1}%`);
+
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(8);
+  doc.setTextColor(150, 150, 150);
+  doc.text("Generated by GeoTemporal AI · Explainable multi-temporal land-use change detection", margin, 800);
+
+  doc.save(`analysis-summary_${result.year_start}-${result.year_end}.pdf`);
+  return true;
+}
+
+function DownloadButton({ icon: Icon, label, sub, onClick, color, delay }) {
+  const [state, setState] = useState("idle"); // idle | working | done | error
+
+  const handleClick = async () => {
+    setState("working");
+    try {
+      const ok = await onClick();
+      setState(ok ? "done" : "error");
+    } catch {
+      setState("error");
+    }
+    setTimeout(() => setState("idle"), 2200);
+  };
+
+  return (
+    <motion.button
+      type="button"
+      onClick={handleClick}
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, delay }}
+      whileHover={{ y: -3, scale: 1.01 }}
+      whileTap={{ scale: 0.98 }}
+      className="flex items-center gap-3 p-4 rounded-2xl text-left w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+      style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}
+    >
+      <div
+        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+        style={{ background: `${color}15`, border: `1px solid ${color}30` }}
+      >
+        {state === "done" ? (
+          <Check size={16} style={{ color: "#4ade80" }} />
+        ) : (
+          <Icon size={16} style={{ color }} />
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-white" style={{ fontFamily: "Inter, sans-serif" }}>
+          {state === "working" ? "Preparing…" : state === "done" ? "Downloaded!" : label}
+        </p>
+        <p className="text-xs text-[#A1A1AA] truncate" style={{ fontFamily: "Inter, sans-serif" }}>
+          {sub}
+        </p>
+      </div>
+      <Download size={14} className="text-[#555] shrink-0" />
+    </motion.button>
+  );
+}
+
+export default function DownloadPanel({ result }) {
+  if (!result) return null;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.5 }}
+      className="rounded-3xl p-6 sm:p-8"
+      style={{
+        background: "rgba(255,255,255,0.025)",
+        border: "1px solid rgba(255,255,255,0.08)",
+        backdropFilter: "blur(20px)",
+      }}
+    >
+      <div className="flex items-center gap-3 mb-5">
+        <motion.div
+          className="w-9 h-9 rounded-xl flex items-center justify-center"
+          style={{ background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.2)" }}
+          whileHover={{ scale: 1.1, y: -2 }}
+        >
+          <Download size={16} className="text-red-400" />
+        </motion.div>
+        <div>
+          <h3 className="text-sm font-semibold text-white" style={{ fontFamily: "Poppins, sans-serif" }}>
+            Export Results
+          </h3>
+          <p className="text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
+            Download maps, data, and a full report
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <DownloadButton
+          icon={FileImage}
+          label="Download Change Map"
+          sub="PNG image"
+          color="#EF4444"
+          delay={0.05}
+          onClick={() => downloadChangeMap(result)}
+        />
+        <DownloadButton
+          icon={FileSpreadsheet}
+          label="Download Transition Report"
+          sub="CSV spreadsheet"
+          color="#F97316"
+          delay={0.1}
+          onClick={() => downloadTransitionCSV(result)}
+        />
+        <DownloadButton
+          icon={FileText}
+          label="Download Analysis PDF"
+          sub="Full summary report"
+          color="#60a5fa"
+          delay={0.15}
+          onClick={() => downloadSummaryPDF(result)}
+        />
+      </div>
+    </motion.div>
+  );
+}

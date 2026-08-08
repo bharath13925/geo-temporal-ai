@@ -1,0 +1,301 @@
+Project Context
+
+I have already completed:
+
+* MERN Stack Dashboard
+* Flask Python Microservice
+* Siamese CNN
+* U-Net
+* Sentinel-2 + Dynamic World pipeline
+* NDVI and NDBI features
+* Workflow Card (DONE)
+* Data Source Card (DONE)
+
+Do NOT modify:
+
+* unet_model.py
+* siamese_model.py
+* data_utils.py
+* train.py
+* predict_api.py
+* trained models
+* NDVI/NDBI logic
+* prediction algorithms
+
+I only want the remaining production-quality improvements.
+
+====================================================
+
+1. BACKEND - ANALYSIS HISTORY STORAGE
+   ====================================================
+
+Create MongoDB storage for every prediction request.
+
+Create:
+
+backend/models/AnalysisHistory.js
+
+Fields:
+
+{
+userId,
+startYear,
+endYear,
+
+changedAreaHa,
+confidence,
+
+dominantTransition,
+
+urbanExpansionArea,
+
+latitude,
+longitude,
+
+meanIoU,
+meanF1,
+valAUC,
+
+createdAt
+}
+
+Create:
+
+backend/controllers/historyController.js
+
+Functions:
+
+* saveAnalysis()
+* getUserHistory()
+* getAnalysisById()
+* deleteAnalysis()
+
+Create routes:
+
+backend/routes/historyRoutes.js
+
+Endpoints:
+
+POST /api/history/save
+
+GET /api/history
+
+GET /api/history/:id
+
+DELETE /api/history/:id
+
+====================================================
+2. SAVE ANALYSIS AUTOMATICALLY
+==============================
+
+After successful prediction:
+
+Dashboard.jsx
+
+Automatically call:
+
+POST /api/history/save
+
+Store:
+
+* years
+* area
+* confidence
+* transitions
+* metrics
+* coordinates
+
+====================================================
+3. HISTORY PAGE
+===============
+
+Create:
+
+frontend/src/pages/History.jsx
+
+Features:
+
+* list all previous analyses
+* newest first
+* pagination
+* search by year
+* delete history entry
+
+Columns:
+
+Date
+Start Year
+End Year
+Changed Area
+Dominant Transition
+Confidence
+
+Modern Tailwind design.
+
+====================================================
+4. CHANGE HOTSPOTS FEATURE
+==========================
+
+Backend:
+
+python-microservice/inference/predict.py
+
+Add:
+
+change_hotspots
+
+Use connected component analysis.
+
+Return top 10 regions.
+
+Format:
+
+[
+{
+lat,
+lon,
+area_ha,
+confidence,
+transition
+}
+]
+
+Sort by area descending.
+
+Keep all existing fields unchanged.
+
+====================================================
+5. CHANGE HOTSPOTS CARD
+=======================
+
+Create:
+
+frontend/src/components/ChangeHotspotsCard.jsx
+
+Show:
+
+Top Change Hotspots
+
+For each hotspot:
+
+* Transition
+* Area
+* Confidence
+* Latitude
+* Longitude
+
+Modern card UI.
+
+====================================================
+6. CONFIDENCE TOOLTIP
+=====================
+
+Modify:
+
+ResultSummaryCard.jsx
+
+Add tooltip:
+
+"Confidence is computed using model confidence,
+neighbourhood agreement,
+and NDVI/NDBI verification."
+
+Use info icon.
+
+====================================================
+7. ALERT TITLE FIX
+==================
+
+Replace everywhere:
+
+"Potentially Significant Conversion Detected"
+
+With:
+
+"Urban Expansion Alert"
+
+OR
+
+"Largest Built-up Conversion Detected"
+
+Use whichever fits existing design best.
+
+====================================================
+8. ANALYSIS DETAILS PAGE
+========================
+
+Create:
+
+frontend/src/pages/AnalysisDetails.jsx
+
+When user clicks history item:
+
+Show:
+
+* Years
+* Maps
+* Area
+* Confidence
+* Transition statistics
+* Hotspots
+* Metrics
+
+====================================================
+9. DASHBOARD POLISH
+===================
+
+Apply consistent:
+
+* cursor-pointer
+* hover effects
+* card animations
+* loading skeletons
+* empty states
+
+Files:
+
+Dashboard.jsx
+ResultSummaryCard.jsx
+MapViewer.jsx
+History.jsx
+
+====================================================
+10. MODEL RELIABILITY CARD
+==========================
+
+Create:
+
+ModelReliabilityCard.jsx
+
+Display:
+
+Siamese Accuracy
+U-Net IoU
+U-Net F1
+U-Net AUC
+
+Use actual backend metrics.
+
+Never hardcode values.
+
+====================================================
+11. RESOLUTION DISCLAIMER
+=========================
+
+Add footer panel:
+
+"Results are derived from Sentinel-2 imagery (10m resolution). Small-scale land-use changes may not be fully captured."
+
+====================================================
+12. IMPORTANT
+=============
+
+Do NOT:
+
+* retrain models
+* modify training pipeline
+* modify model architecture
+* change API contracts unnecessarily
+* remove existing dashboard functionality
+
+Provide complete code changes file-by-file and explain exactly where every file belongs.

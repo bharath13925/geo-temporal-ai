@@ -1,0 +1,74 @@
+# =========================================================
+# GeoTemporal-AI
+# =========================================================
+
+# ---------- Python virtual environment ----------
+tempoenv/
+.venv/
+venv/
+env/
+ENV/
+
+# ---------- Node ----------
+node_modules/
+
+# ---------- Environment ----------
+.env
+.env.*
+!.env.example
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+
+# ---------- Logs ----------
+*.log
+logs/
+
+# ---------- Build ----------
+dist/
+build/
+coverage/
+
+# ---------- ML Models ----------
+*.h5
+*.hdf5
+*.keras
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+*.pickle
+
+# ---------- Satellite Data ----------
+*.tif
+*.tiff
+*.jp2
+*.img
+*.vrt
+*.nc
+*.hdf
+
+# ---------- Data ----------
+data/
+datasets/
+raw_data/
+processed_data/
+
+# ---------- Generated ----------
+outputs/
+results/
+predictions/
+generated/
+uploads/
+
+# ---------- IDE ----------
+.vscode/
+.idea/
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
+desktop.ini

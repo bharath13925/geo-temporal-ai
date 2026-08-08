@@ -1,0 +1,82 @@
+# =========================================================
+# Python ML Microservice
+# =========================================================
+
+# ---------- Python cache ----------
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ---------- Virtual environments ----------
+.venv/
+venv/
+env/
+ENV/
+.tempoenv/
+tempoenv/
+
+# ---------- Environment ----------
+.env
+.env.*
+!.env.example
+
+# ---------- Python tools ----------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# ---------- Jupyter ----------
+.ipynb_checkpoints/
+
+# ---------- Logs ----------
+*.log
+logs/
+
+# ---------- ML Models ----------
+*.h5
+*.hdf5
+*.keras
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+*.pickle
+
+# ---------- Satellite / Raster Data ----------
+*.tif
+*.tiff
+*.jp2
+*.img
+*.vrt
+*.nc
+*.hdf
+
+# ---------- Project data ----------
+data/
+datasets/
+raw_data/
+processed_data/
+
+# ---------- Generated results ----------
+outputs/
+results/
+predictions/
+generated/
+uploads/
+
+# ---------- Temporary ----------
+tmp/
+temp/
+
+# ---------- IDE ----------
+.vscode/
+.idea/
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
+desktop.ini

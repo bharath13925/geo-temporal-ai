@@ -1,0 +1,15 @@
+{
+  "model_path": "models\\unet_model.keras",
+  "input_channels": 20,
+  "patch_size": 128,
+  "trained_at": "2026-06-18T19:09:16.681288+00:00",
+  "epochs_trained": 25,
+  "final_val_loss": 0.7423515319824219,
+  "mean_iou": 0.3102165831434647,
+  "mean_f1": 0.45835723120117156,
+  "pos_weight": 6.619718731112773,
+  "val_accuracy": 0.8058837056159973,
+  "val_precision": 0.4529000520706177,
+  "val_recall": 0.687481164932251,
+  "val_auc": 0.8548118472099304
+}
