@@ -2,7 +2,7 @@ const express     = require("express");
 const router      = express.Router();
 const rateLimit   = require("express-rate-limit");
 const { verifyToken }        = require("../middleware/authMiddleware");
-const { analyze, getYears, mlHealth } = require("../controllers/mlController");
+const { analyze, getYears, mlHealth, getResult } = require("../controllers/mlController");
 
 // Allow 10 analysis requests per user per 15 min — inference is expensive
 const analyzeLimiter = rateLimit({
@@ -28,5 +28,8 @@ router.get("/years", getYears);
 
 // GET  /api/ml/health
 router.get("/health", mlHealth);
+
+// GET  /api/ml/result/:jobId  — Prompt 2 REST fallback for the socket stream
+router.get("/result/:jobId", getResult);
 
 module.exports = router;

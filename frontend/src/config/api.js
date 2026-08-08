@@ -35,14 +35,31 @@ api.interceptors.response.use(
 );
 
 // ── ML helpers ────────────────────────────────────────────────────────────────
+// Prompt 2: this now starts the job and resolves quickly with { jobId }.
+// Live progress + the final result arrive over Socket.IO (see
+// context/SocketContext.jsx -> subscribeToJob). getJobResult() below is a
+// REST fallback if the socket connection was missed/dropped.
 export const analyzeYears = (startYear, endYear) =>
   api.post("/ml/analyze", { startYear, endYear });
+
+export const getJobResult = (jobId) =>
+  api.get(`/ml/result/${jobId}`);
 
 export const getAvailableYears = () =>
   api.get("/ml/years");
 
 export const getMlHealth = () =>
   api.get("/ml/health");
+
+// ── Export helpers (Prompt 9) ──────────────────────────────────────────────
+// GeoTIFF/Shapefile need real geospatial libraries, so these go through
+// Node -> Flask (export_api.py) rather than being generated client-side.
+// No inference runs — the already-fetched `result` is posted as-is.
+export const exportGeoTiffFile = (result, layer = "changeMap") =>
+  api.post("/export/geotiff", { result, layer }, { responseType: "blob" });
+
+export const exportShapefileZip = (result) =>
+  api.post("/export/shapefile", { result }, { responseType: "blob" });
 
 // ── History helpers ───────────────────────────────────────────────────────────
 export const saveAnalysisHistory = (startYear, endYear, result) =>

@@ -7,6 +7,7 @@ const rateLimit  = require("express-rate-limit");
 const authRoutes    = require("./routes/authRoutes");
 const mlRoutes      = require("./routes/mlRoutes");
 const historyRoutes = require("./routes/historyRoutes");
+const exportRoutes  = require("./routes/exportRoutes");
 
 const app = express();
 
@@ -61,6 +62,7 @@ app.get("/health", (_req, res) =>
 app.use("/api/auth",    authRoutes);
 app.use("/api/ml",      mlRoutes);
 app.use("/api/history", historyRoutes);
+app.use("/api/export",  exportRoutes);
 
 // Protected dashboard / projects / results stubs
 const { verifyToken } = require("./middleware/authMiddleware");

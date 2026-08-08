@@ -35,6 +35,10 @@ import FloatingParticles        from "../components/FloatingParticles";
 import AnalysisPanel            from "../components/AnalysisPanel";
 import ResultSummaryCard        from "../components/ResultSummaryCard";
 import MapViewer                from "../components/MapViewer";
+import InteractiveMapViewer     from "../components/InteractiveMapViewer";
+import SwipeCompareMap          from "../components/SwipeCompareMap";
+import ConfidenceFilter, { filterHotspotsByConfidence, CONFIDENCE_TIERS } from "../components/ConfidenceFilter";
+import TransitionFilter, { filterByTransition } from "../components/TransitionFilter";
 import ExplanationPanel         from "../components/ExplanationPanel";
 import TransitionTable          from "../components/TransitionTable";
 import ClassDistributionChart   from "../components/ClassDistributionChart";
@@ -46,6 +50,7 @@ import DownloadPanel            from "../components/DownloadPanel";
 import WorkflowDiagram          from "../components/WorkflowDiagram";
 import ChangeHotspotsCard       from "../components/ChangeHotspotsCard";
 import ResolutionDisclaimer     from "../components/ResolutionDisclaimer";
+import { Map as MapIcon, GitCompareArrows } from "lucide-react";
 
 // ── Token expiry countdown ────────────────────────────────────────────────────
 function useCountdown(expiryMs) {
@@ -185,6 +190,15 @@ export default function Dashboard() {
   const [activeTab,  setActiveTab]  = useState("analyze"); // analyze | results | session
   const [saveStatus, setSaveStatus] = useState("idle");    // idle | saving | saved | error
 
+  // Prompt 5 — hotspot the map should fly to when a hotspot row is clicked.
+  const [focusHotspot, setFocusHotspot] = useState(null);
+  // Prompt 7 — client-side confidence tier filter (all|high|medium|low).
+  const [confidenceTier, setConfidenceTier] = useState("all");
+  // Prompt 8 — client-side transition filter (e.g. "Trees → Built Area").
+  const [transitionFilter, setTransitionFilter] = useState("all");
+  // Prompt 4/6 — which map view is showing.
+  const [mapView, setMapView] = useState("interactive"); // interactive | swipe | classic
+
   const fullName  = user?.name || user?.displayName || "User";
   const expiryDate = expiry ? new Date(expiry).toLocaleString() : "N/A";
   const uid       = user?.uid || "—";
@@ -217,6 +231,10 @@ export default function Dashboard() {
   const handleAnalysisResult = async (res) => {
     setResult(res);
     setActiveTab("results");
+    setFocusHotspot(null);
+    setConfidenceTier("all");
+    setTransitionFilter("all");
+    setMapView("interactive");
 
     setSaveStatus("saving");
     try {
@@ -478,19 +496,58 @@ export default function Dashboard() {
                     confidence tooltip */}
                 <ResultSummaryCard result={result} />
 
-                {/* Maps + transitions */}
+                {/* Prompt 4/6 — map view switcher: Interactive GIS viewer,
+                    Before/After swipe, or the original static tab viewer. */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {[
+                    { id: "interactive", label: "Interactive Map", icon: MapIcon },
+                    { id: "swipe",       label: "Swipe Compare",   icon: GitCompareArrows },
+                    { id: "classic",     label: "Classic Tabs",    icon: MapIcon },
+                  ].map(v => (
+                    <button
+                      key={v.id}
+                      onClick={() => setMapView(v.id)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus:outline-none"
+                      style={{
+                        fontFamily: "Inter, sans-serif",
+                        background: mapView === v.id ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.03)",
+                        border: mapView === v.id ? "1px solid rgba(239,68,68,0.3)" : "1px solid rgba(255,255,255,0.08)",
+                        color: mapView === v.id ? "#f87171" : "#A1A1AA",
+                      }}
+                    >
+                      <v.icon size={13} /> {v.label}
+                    </button>
+                  ))}
+                </div>
+
+                {mapView === "interactive" && (
+                  <InteractiveMapViewer result={result} focusHotspot={focusHotspot} />
+                )}
+                {mapView === "swipe" && (
+                  <SwipeCompareMap result={result} />
+                )}
+
+                {/* Transitions + class distribution */}
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                   <div className="flex flex-col gap-6">
-                    <MapViewer
-                      maps={result.maps}
-                      yearStart={result.year_start}
-                      yearEnd={result.year_end}
-                    />
+                    {mapView === "classic" && (
+                      <MapViewer
+                        maps={result.maps}
+                        yearStart={result.year_start}
+                        yearEnd={result.year_end}
+                      />
+                    )}
                     <ClassLegend compact />
                   </div>
                   <div className="flex flex-col gap-6">
+                    {/* Prompt 8 — transition filter, applied to the table below */}
+                    <TransitionFilter
+                      transitionStats={result.transition_stats || []}
+                      value={transitionFilter}
+                      onChange={setTransitionFilter}
+                    />
                     <TransitionTable
-                      transitions={result.transition_stats || []}
+                      transitions={filterByTransition(result.transition_stats || [], transitionFilter)}
                       totalChanged={result.changed_pixels || 0}
                     />
                     <ClassDistributionChart
@@ -502,10 +559,42 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                {/* Change hotspots — connected-component regions from predict.py */}
-                {result.change_hotspots?.length > 0 && (
-                  <ChangeHotspotsCard hotspots={result.change_hotspots} />
-                )}
+                {/* Prompts 7+8 — confidence AND transition filters, both applied
+                    to hotspots + their stats (client-side, no re-inference) */}
+                {result.change_hotspots?.length > 0 && (() => {
+                  const byConfidence = filterHotspotsByConfidence(result.change_hotspots, confidenceTier);
+                  const filtered = filterByTransition(byConfidence, transitionFilter);
+                  const counts = Object.keys(CONFIDENCE_TIERS).reduce((acc, tier) => {
+                    acc[tier] = filterByTransition(filterHotspotsByConfidence(result.change_hotspots, tier), transitionFilter).length;
+                    return acc;
+                  }, {});
+                  return (
+                    <div className="flex flex-col gap-4">
+                      <div className="flex items-center justify-between flex-wrap gap-3">
+                        <ConfidenceFilter value={confidenceTier} onChange={setConfidenceTier} counts={counts} />
+                        <TransitionFilter
+                          transitionStats={result.transition_stats || []}
+                          value={transitionFilter}
+                          onChange={setTransitionFilter}
+                        />
+                      </div>
+                      {filtered.length > 0 ? (
+                        <ChangeHotspotsCard
+                          hotspots={filtered}
+                          onSelect={setFocusHotspot}
+                          selectedHotspot={focusHotspot}
+                        />
+                      ) : (
+                        <p className="text-sm text-[#666] text-center py-6" style={{ fontFamily: "Inter, sans-serif" }}>
+                          No hotspots match the current filters
+                          {confidenceTier !== "all" ? ` ("${CONFIDENCE_TIERS[confidenceTier].label}" confidence` : ""}
+                          {transitionFilter !== "all" ? `${confidenceTier !== "all" ? ", " : "("}"${transitionFilter}"` : ""}
+                          {(confidenceTier !== "all" || transitionFilter !== "all") ? ")" : "."}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Explanation — now with visual progress-bar evidence */}
                 <ExplanationPanel explanations={result.explanations || []} result={result} />

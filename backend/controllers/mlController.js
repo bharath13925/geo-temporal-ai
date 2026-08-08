@@ -56,7 +56,13 @@ const analyze = async (req, res) => {
       });
     }
 
-    // Forward to Python microservice
+    // ── Prompt 2 change ──────────────────────────────────────────────────
+    // Python's /predict is now job-based: it starts the ~20-30 min
+    // inference in the background and returns a job_id immediately.
+    // The frontend joins Socket.IO room `job_id` (relayed through this
+    // Node server — see sockets/mlSocketRelay.js) to receive live
+    // "progress" events, then a final "complete" event carrying the exact
+    // same `result` shape this endpoint used to return synchronously.
     const { data } = await python.post("/predict", {
       year_start: sy,
       year_end:   ey,
@@ -69,9 +75,10 @@ const analyze = async (req, res) => {
       });
     }
 
-    return res.status(200).json({
+    return res.status(202).json({
       success: true,
-      result:  data.result,
+      jobId:   data.job_id,
+      message: "Analysis started. Subscribe to Socket.IO room `jobId` for live progress.",
     });
   } catch (err) {
     if (err.code === "ECONNREFUSED" || err.code === "ENOTFOUND") {
@@ -128,4 +135,22 @@ const mlHealth = async (_req, res) => {
   }
 };
 
-module.exports = { analyze, getYears, mlHealth };
+// ── GET /api/ml/result/:jobId ───────────────────────────────────────────────
+// Prompt 2 REST fallback — used if the frontend's Socket.IO connection
+// dropped/reconnected mid-run and it needs to check whether a job it
+// already started has since finished, instead of losing the result.
+const getResult = async (req, res) => {
+  try {
+    const { jobId } = req.params;
+    const { data } = await python.get(`/result/${jobId}`);
+    return res.status(200).json(data);
+  } catch (err) {
+    if (err.response?.status === 404) {
+      return res.status(404).json({ success: false, message: "Unknown or expired job." });
+    }
+    console.error("getResult error:", err.message);
+    return res.status(500).json({ success: false, message: "Could not fetch job result." });
+  }
+};
+
+module.exports = { analyze, getYears, mlHealth, getResult };

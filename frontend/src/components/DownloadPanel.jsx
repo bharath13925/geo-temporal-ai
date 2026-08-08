@@ -12,7 +12,8 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Download, FileImage, FileSpreadsheet, FileText, Check } from "lucide-react";
+import { Download, FileImage, FileSpreadsheet, FileText, Check, Globe2, Layers3, Map as MapIcon } from "lucide-react";
+import { exportGeoTiffFile, exportShapefileZip } from "../config/api";
 
 function triggerDownload(href, filename) {
   const a = document.createElement("a");
@@ -54,6 +55,64 @@ function downloadTransitionCSV(result) {
   const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   triggerDownload(url, `transition-report_${result.year_start}-${result.year_end}.csv`);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+// Prompt 9 — GeoJSON, purely client-side: result.change_hotspots already
+// has lat/lon/area/confidence/transition, so there's no reason to round-
+// trip this through the backend at all.
+function downloadHotspotsGeoJSON(result) {
+  const hotspots = result?.change_hotspots || [];
+  if (!hotspots.length) return false;
+
+  const geojson = {
+    type: "FeatureCollection",
+    metadata: {
+      source: "GeoTemporal AI",
+      year_start: result.year_start,
+      year_end: result.year_end,
+      generated_at: new Date().toISOString(),
+    },
+    features: hotspots
+      .filter((h) => h.lat != null && h.lon != null)
+      .map((h) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [h.lon, h.lat] },
+        properties: {
+          transition: h.transition,
+          area_ha: h.area_ha,
+          confidence: h.confidence,
+          from_class: h.from_class,
+          to_class: h.to_class,
+        },
+      })),
+  };
+
+  const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: "application/geo+json" });
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, `hotspots_${result.year_start}-${result.year_end}.geojson`);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+// Prompt 9 — GeoTIFF, via Node -> Flask export_api.py. `layer` picks which
+// of the already-rendered maps to georeference and export (defaults to
+// the change mask, the most commonly-needed layer for GIS work).
+async function downloadGeoTiff(result, layer = "changeMap") {
+  const { data } = await exportGeoTiffFile(result, layer);
+  const url = URL.createObjectURL(data);
+  triggerDownload(url, `${layer}_${result.year_start}-${result.year_end}.tif`);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+// Prompt 9 — Shapefile (zipped .shp/.shx/.dbf/.prj) of change hotspots,
+// via Node -> Flask export_api.py.
+async function downloadShapefile(result) {
+  const { data } = await exportShapefileZip(result);
+  const url = URL.createObjectURL(data);
+  triggerDownload(url, `hotspots_${result.year_start}-${result.year_end}.zip`);
   URL.revokeObjectURL(url);
   return true;
 }
@@ -198,6 +257,8 @@ function DownloadButton({ icon: Icon, label, sub, onClick, color, delay }) {
 }
 
 export default function DownloadPanel({ result }) {
+  const [geoTiffLayer, setGeoTiffLayer] = useState("changeMap");
+
   if (!result) return null;
 
   return (
@@ -220,23 +281,40 @@ export default function DownloadPanel({ result }) {
         >
           <Download size={16} className="text-red-400" />
         </motion.div>
-        <div>
+        <div className="flex-1">
           <h3 className="text-sm font-semibold text-white" style={{ fontFamily: "Poppins, sans-serif" }}>
             Export Results
           </h3>
           <p className="text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
-            Download maps, data, and a full report
+            Download maps, GIS files, data, and a full report
           </p>
+        </div>
+
+        {/* GeoTIFF layer picker — which rendered map to georeference/export */}
+        <div className="hidden sm:flex items-center gap-1.5">
+          <span className="text-[10px] text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>GeoTIFF layer</span>
+          <select
+            value={geoTiffLayer}
+            onChange={(e) => setGeoTiffLayer(e.target.value)}
+            className="text-xs rounded-lg px-2 py-1.5 text-white focus:outline-none cursor-pointer"
+            style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
+          >
+            <option value="changeMap">Change</option>
+            <option value="transitionMap">Transitions</option>
+            <option value="confidenceMap">Confidence</option>
+            <option value="beforeMap">Before</option>
+            <option value="afterMap">After</option>
+          </select>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         <DownloadButton
           icon={FileImage}
           label="Download Change Map"
           sub="PNG image"
           color="#EF4444"
-          delay={0.05}
+          delay={0.03}
           onClick={() => downloadChangeMap(result)}
         />
         <DownloadButton
@@ -244,7 +322,7 @@ export default function DownloadPanel({ result }) {
           label="Download Transition Report"
           sub="CSV spreadsheet"
           color="#F97316"
-          delay={0.1}
+          delay={0.06}
           onClick={() => downloadTransitionCSV(result)}
         />
         <DownloadButton
@@ -252,8 +330,32 @@ export default function DownloadPanel({ result }) {
           label="Download Analysis PDF"
           sub="Full summary report"
           color="#60a5fa"
-          delay={0.15}
+          delay={0.09}
           onClick={() => downloadSummaryPDF(result)}
+        />
+        <DownloadButton
+          icon={Globe2}
+          label="Download Hotspots GeoJSON"
+          sub="For QGIS / Leaflet / web maps"
+          color="#4ade80"
+          delay={0.12}
+          onClick={() => downloadHotspotsGeoJSON(result)}
+        />
+        <DownloadButton
+          icon={MapIcon}
+          label={`Download GeoTIFF`}
+          sub={`Georeferenced · ${geoTiffLayer.replace("Map", "")}`}
+          color="#A78BFA"
+          delay={0.15}
+          onClick={() => downloadGeoTiff(result, geoTiffLayer)}
+        />
+        <DownloadButton
+          icon={Layers3}
+          label="Download Shapefile"
+          sub="Hotspots · .shp/.shx/.dbf/.prj (zipped)"
+          color="#facc15"
+          delay={0.18}
+          onClick={() => downloadShapefile(result)}
         />
       </div>
     </motion.div>

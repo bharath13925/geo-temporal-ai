@@ -518,7 +518,36 @@ class GeoTemporalPredictor:
 
     # ── PUBLIC API ────────────────────────────────────────────────────────────
 
-    def predict_year_pair(self, year_start: int, year_end: int) -> dict:
+    def predict_year_pair(self, year_start: int, year_end: int, progress_callback=None) -> dict:
+        """
+        progress_callback, if provided, is called as progress_callback(stage_index)
+        at the START of each of the 12 pipeline stages below (0-11), in the
+        exact order this method actually executes them:
+
+          0  Loading Sentinel Images
+          1  Loading Dynamic World Labels
+          2  Running Siamese CNN
+          3  Running U-Net
+          4  Transition Detection
+          5  Spatial Refinement (3x3)
+          6  Fuzzy Confidence
+          7  NDVI/NDBI Verification
+          8  Explainable AI
+          9  Generating Maps
+          10 Preparing Report
+          11 Sending Results
+
+        This is PURELY ADDITIVE (Prompt 1/2 progress tracking) — it does not
+        change any inference math, output field, or execution order. Safe
+        to call predict_year_pair(y0, y1) with no callback exactly as before.
+        """
+        def _emit(stage_index: int):
+            if progress_callback:
+                try:
+                    progress_callback(stage_index)
+                except Exception as exc:
+                    logger.warning("progress_callback failed (non-fatal): %s", exc)
+
         if not self.models_ready():
             raise RuntimeError(
                 "Models not loaded. Run train.py to generate .keras files."
@@ -526,6 +555,7 @@ class GeoTemporalPredictor:
 
         logger.info("=== Inference  %d → %d ===", year_start, year_end)
 
+        _emit(0)  # Loading Sentinel Images
         # ── Chunk 8: Load (10-channel: 8 Sentinel bands + NDVI + NDBI) ────────
         # Change 20: loaded in parallel (I/O-bound rasterio reads + NumPy
         # normalization both release the GIL for the bulk of their work)
@@ -547,6 +577,7 @@ class GeoTemporalPredictor:
             "8 Sentinel bands + NDVI + NDBI)",
             img_b.shape, img_a.shape, 10,
         )
+        _emit(1)  # Loading Dynamic World Labels (labels loaded alongside imagery above)
 
         # ── Change 1: Spectral indices — read directly from channels 8/9 ──────
         # NDVI/NDBI are computed exactly once, in utils/data_utils.py, during
@@ -570,25 +601,31 @@ class GeoTemporalPredictor:
         # Change 16: SINGLE forward pass now produces BOTH class maps.
         # (previously this called a "before" pass and then a separate,
         # fully redundant "after" pass over the exact same patches)
+        _emit(2)  # Running Siamese CNN
         logger.info("Siamese CNN …")
         cls_before, cls_after = self._siamese_classify_both(img_b, img_a)
 
         # ── Chunk 10: U-Net ───────────────────────────────────────────────────
+        _emit(3)  # Running U-Net
         logger.info("U-Net …")
         change_prob = self._unet_change(img_b, img_a)
         raw_mask    = (change_prob > 0.5).astype(np.uint8)
 
         # ── Chunk 11: Transitions ─────────────────────────────────────────────
+        _emit(4)  # Transition Detection
         transition_map   = self._transition_map(cls_before, cls_after, raw_mask)
         transition_stats = self._transition_stats(cls_before, cls_after, raw_mask)
 
         # ── Chunk 12: Spatial refinement ──────────────────────────────────────
+        _emit(5)  # Spatial Refinement (3x3)
         refined_mask = self._spatial_refine(raw_mask)
 
         # ── Chunk 13: Improved fuzzy confidence (Change 7) ────────────────────
+        _emit(6)  # Fuzzy Confidence
         conf_map   = self._fuzzy_confidence(change_prob, refined_mask)
 
         # ── Change 11: NDVI/NDBI verification layer ───────────────────────────
+        _emit(7)  # NDVI/NDBI Verification
         # Cross-checks the U-Net change mask against real spectral evidence.
         # Where the model says "changed" but NDVI/NDBI barely moved, the
         # per-pixel confidence is scaled down proportionally to how weak the
@@ -620,6 +657,7 @@ class GeoTemporalPredictor:
         dist_before = self._class_dist(cls_before)
         dist_after  = self._class_dist(cls_after)
 
+        _emit(8)  # Explainable AI
         explanations = self._explanations(
             cls_before, cls_after, change_prob, conf_map,
             refined_mask, transition_stats,
@@ -661,6 +699,7 @@ class GeoTemporalPredictor:
         )
 
         # ── Chunk 17: Maps ────────────────────────────────────────────────────
+        _emit(9)  # Generating Maps
         logger.info("Generating maps …")
         maps = self._make_maps(
             year_start, year_end,
@@ -668,6 +707,7 @@ class GeoTemporalPredictor:
             refined_mask, transition_map, conf_map, H, W,
         )
 
+        _emit(10)  # Preparing Report (assembling the JSON payload below)
         return {
             # ── summary ──────────────────────────────────────────────────────
             "year_start":            year_start,

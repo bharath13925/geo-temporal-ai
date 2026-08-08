@@ -19,6 +19,10 @@ import { CardSkeleton, EmptyState } from "../components/Skeleton";
 
 import ResultSummaryCard from "../components/ResultSummaryCard";
 import MapViewer from "../components/MapViewer";
+import InteractiveMapViewer from "../components/InteractiveMapViewer";
+import SwipeCompareMap from "../components/SwipeCompareMap";
+import ConfidenceFilter, { filterHotspotsByConfidence, CONFIDENCE_TIERS } from "../components/ConfidenceFilter";
+import TransitionFilter, { filterByTransition } from "../components/TransitionFilter";
 import ExplanationPanel from "../components/ExplanationPanel";
 import TransitionTable from "../components/TransitionTable";
 import ClassDistributionChart from "../components/ClassDistributionChart";
@@ -29,6 +33,7 @@ import ChangeHotspotsCard from "../components/ChangeHotspotsCard";
 import ClassLegend from "../components/ClassLegend";
 import DownloadPanel from "../components/DownloadPanel";
 import ResolutionDisclaimer from "../components/ResolutionDisclaimer";
+import { Map as MapIcon, GitCompareArrows } from "lucide-react";
 
 export default function AnalysisDetails() {
   const { id } = useParams();
@@ -36,6 +41,20 @@ export default function AnalysisDetails() {
   const [entry, setEntry] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // Same interactive-map state as Dashboard.jsx (Prompts 4-7), scoped to
+  // this saved entry — resets whenever a different history id is loaded.
+  const [focusHotspot, setFocusHotspot] = useState(null);
+  const [confidenceTier, setConfidenceTier] = useState("all");
+  const [transitionFilter, setTransitionFilter] = useState("all");
+  const [mapView, setMapView] = useState("interactive"); // interactive | swipe | classic
+
+  useEffect(() => {
+    setFocusHotspot(null);
+    setConfidenceTier("all");
+    setTransitionFilter("all");
+    setMapView("interactive");
+  }, [id]);
 
   useEffect(() => {
     let active = true;
@@ -147,14 +166,53 @@ export default function AnalysisDetails() {
                 <>
                   <ResultSummaryCard result={result} />
 
+                  {/* Prompts 4/6 — map view switcher: Interactive GIS viewer,
+                      Before/After swipe, or the original static tab viewer. */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {[
+                      { id: "interactive", label: "Interactive Map", icon: MapIcon },
+                      { id: "swipe",       label: "Swipe Compare",   icon: GitCompareArrows },
+                      { id: "classic",     label: "Classic Tabs",    icon: MapIcon },
+                    ].map(v => (
+                      <button
+                        key={v.id}
+                        onClick={() => setMapView(v.id)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus:outline-none"
+                        style={{
+                          fontFamily: "Inter, sans-serif",
+                          background: mapView === v.id ? "rgba(239,68,68,0.12)" : "rgba(255,255,255,0.03)",
+                          border: mapView === v.id ? "1px solid rgba(239,68,68,0.3)" : "1px solid rgba(255,255,255,0.08)",
+                          color: mapView === v.id ? "#f87171" : "#A1A1AA",
+                        }}
+                      >
+                        <v.icon size={13} /> {v.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {mapView === "interactive" && (
+                    <InteractiveMapViewer result={result} focusHotspot={focusHotspot} />
+                  )}
+                  {mapView === "swipe" && (
+                    <SwipeCompareMap result={result} />
+                  )}
+
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                     <div className="flex flex-col gap-6">
-                      <MapViewer maps={result.maps} yearStart={result.year_start} yearEnd={result.year_end} />
+                      {mapView === "classic" && (
+                        <MapViewer maps={result.maps} yearStart={result.year_start} yearEnd={result.year_end} />
+                      )}
                       <ClassLegend compact />
                     </div>
                     <div className="flex flex-col gap-6">
+                      {/* Prompt 8 — transition filter, applied to the table below */}
+                      <TransitionFilter
+                        transitionStats={result.transition_stats || []}
+                        value={transitionFilter}
+                        onChange={setTransitionFilter}
+                      />
                       <TransitionTable
-                        transitions={result.transition_stats || []}
+                        transitions={filterByTransition(result.transition_stats || [], transitionFilter)}
                         totalChanged={result.changed_pixels || 0}
                       />
                       <ClassDistributionChart
@@ -166,9 +224,42 @@ export default function AnalysisDetails() {
                     </div>
                   </div>
 
-                  {result.change_hotspots?.length > 0 && (
-                    <ChangeHotspotsCard hotspots={result.change_hotspots} />
-                  )}
+                  {/* Prompts 7+8 — confidence AND transition filters, both applied
+                      to hotspots + their stats */}
+                  {result.change_hotspots?.length > 0 && (() => {
+                    const byConfidence = filterHotspotsByConfidence(result.change_hotspots, confidenceTier);
+                    const filtered = filterByTransition(byConfidence, transitionFilter);
+                    const counts = Object.keys(CONFIDENCE_TIERS).reduce((acc, tier) => {
+                      acc[tier] = filterByTransition(filterHotspotsByConfidence(result.change_hotspots, tier), transitionFilter).length;
+                      return acc;
+                    }, {});
+                    return (
+                      <div className="flex flex-col gap-4">
+                        <div className="flex items-center justify-between flex-wrap gap-3">
+                          <ConfidenceFilter value={confidenceTier} onChange={setConfidenceTier} counts={counts} />
+                          <TransitionFilter
+                            transitionStats={result.transition_stats || []}
+                            value={transitionFilter}
+                            onChange={setTransitionFilter}
+                          />
+                        </div>
+                        {filtered.length > 0 ? (
+                          <ChangeHotspotsCard
+                            hotspots={filtered}
+                            onSelect={setFocusHotspot}
+                            selectedHotspot={focusHotspot}
+                          />
+                        ) : (
+                          <p className="text-sm text-[#666] text-center py-6" style={{ fontFamily: "Inter, sans-serif" }}>
+                            No hotspots match the current filters
+                            {confidenceTier !== "all" ? ` ("${CONFIDENCE_TIERS[confidenceTier].label}" confidence` : ""}
+                            {transitionFilter !== "all" ? `${confidenceTier !== "all" ? ", " : "("}"${transitionFilter}"` : ""}
+                            {(confidenceTier !== "all" || transitionFilter !== "all") ? ")" : "."}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <ExplanationPanel explanations={result.explanations || []} result={result} />
 

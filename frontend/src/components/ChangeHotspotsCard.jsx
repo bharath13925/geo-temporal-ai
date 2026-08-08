@@ -8,11 +8,12 @@
  */
 
 import { motion } from "framer-motion";
-import { MapPin, Flame, ArrowRight } from "lucide-react";
+import { MapPin, Flame, ArrowRight, Crosshair } from "lucide-react";
 
-function HotspotRow({ hotspot, rank, delay }) {
+function HotspotRow({ hotspot, rank, delay, onSelect, isSelected }) {
   const { transition, area_ha, confidence, lat, lon } = hotspot;
   const confColor = confidence >= 80 ? "#4ade80" : confidence >= 60 ? "#facc15" : "#f87171";
+  const clickable = lat != null && lon != null && !!onSelect;
 
   return (
     <motion.div
@@ -20,8 +21,15 @@ function HotspotRow({ hotspot, rank, delay }) {
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.35, delay }}
       whileHover={{ x: 3, backgroundColor: "rgba(255,255,255,0.035)" }}
-      className="flex items-center gap-3 p-3.5 rounded-2xl cursor-default"
-      style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.06)" }}
+      onClick={() => clickable && onSelect(hotspot)}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onKeyDown={(e) => { if (clickable && e.key === "Enter") onSelect(hotspot); }}
+      className={clickable ? "flex items-center gap-3 p-3.5 rounded-2xl cursor-pointer" : "flex items-center gap-3 p-3.5 rounded-2xl cursor-default"}
+      style={{
+        background: isSelected ? "rgba(239,68,68,0.08)" : "rgba(255,255,255,0.02)",
+        border: isSelected ? "1px solid rgba(239,68,68,0.35)" : "1px solid rgba(255,255,255,0.06)",
+      }}
     >
       <span
         className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0"
@@ -48,19 +56,31 @@ function HotspotRow({ hotspot, rank, delay }) {
         </div>
       </div>
 
-      <div className="text-right shrink-0">
-        <p className="text-sm font-bold text-white" style={{ fontFamily: "Poppins, sans-serif" }}>
-          {area_ha?.toFixed(2)} ha
-        </p>
-        <p className="text-xs font-medium" style={{ fontFamily: "Inter, sans-serif", color: confColor }}>
-          {confidence?.toFixed(1)}% conf.
-        </p>
+      <div className="text-right shrink-0 flex items-center gap-2">
+        <div>
+          <p className="text-sm font-bold text-white" style={{ fontFamily: "Poppins, sans-serif" }}>
+            {area_ha?.toFixed(2)} ha
+          </p>
+          <p className="text-xs font-medium" style={{ fontFamily: "Inter, sans-serif", color: confColor }}>
+            {confidence?.toFixed(1)}% conf.
+          </p>
+        </div>
+        {clickable && <Crosshair size={13} className={isSelected ? "text-red-400" : "text-[#444]"} />}
       </div>
     </motion.div>
   );
 }
 
-export default function ChangeHotspotsCard({ hotspots = [] }) {
+/**
+ * @param {object[]} hotspots - already-filtered list (e.g. by ConfidenceFilter,
+ *   Prompt 7) — this component just renders whatever it's given.
+ * @param {(hotspot:object) => void} [onSelect] - Prompt 5: called when a row
+ *   is clicked; wire this to setFocusHotspot in the parent page so
+ *   InteractiveMapViewer flies to it.
+ * @param {object} [selectedHotspot] - currently focused hotspot, for the
+ *   highlighted-row style.
+ */
+export default function ChangeHotspotsCard({ hotspots = [], onSelect, selectedHotspot }) {
   if (!hotspots.length) return null;
 
   return (
@@ -95,9 +115,16 @@ export default function ChangeHotspotsCard({ hotspots = [] }) {
 
       <div className="flex flex-col gap-2">
         {hotspots.map((h, i) => (
-          <HotspotRow key={i} hotspot={h} rank={i} delay={0.04 * i} />
+          <HotspotRow
+            key={i}
+            hotspot={h}
+            rank={i}
+            delay={0.04 * i}
+            onSelect={onSelect}
+            isSelected={selectedHotspot === h || (selectedHotspot && selectedHotspot.lat === h.lat && selectedHotspot.lon === h.lon)}
+          />
         ))}
       </div>
     </motion.div>
   );
-}   
+}
