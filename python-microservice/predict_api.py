@@ -36,12 +36,29 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ── Config ────────────────────────────────────────────────────────────────────
-DATA_DIR   = os.environ.get("DATA_DIR",   os.path.join(_THIS_DIR, "data"))
-MODELS_DIR = os.environ.get("MODELS_DIR", os.path.join(_THIS_DIR, "models"))
-PORT       = int(os.environ.get("PYTHON_PORT", 5001))
+# Requirement 11/16 — config.py is now the single source of truth for
+# these paths (it still honors the old DATA_DIR/MODELS_DIR env var names,
+# so nothing already configured with them breaks). DATA_DIR/MODELS_DIR
+# stay as local aliases used when *_STORAGE_MODE=local (the default).
+import config as _config
+
+DATA_DIR   = _config.LOCAL_DATA_DIR
+MODELS_DIR = _config.LOCAL_MODELS_DIR
+PORT       = _config.PYTHON_PORT
 
 app = Flask(__name__)
 CORS(app)
+
+# Requirement 1 — if models/metadata come from GridFS, make sure the
+# model_registry has its uniqueness index. Wrapped in try/except so local
+# dev (MODEL_STORAGE_MODE=local, no MONGODB_URI set) never fails startup
+# over this — it's a no-op unless GridFS is actually in play.
+if _config.MODEL_STORAGE_MODE == "gridfs":
+    try:
+        from storage import model_store as _model_store
+        _model_store.ensure_indexes()
+    except Exception as exc:
+        logger.warning("Could not ensure model_registry indexes at startup: %s", exc)
 
 # Prompt 2 — Live progress over WebSockets.
 # async_mode="threading" keeps this compatible with plain `flask run` / gunicorn

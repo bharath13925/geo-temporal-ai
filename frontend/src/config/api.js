@@ -35,12 +35,20 @@ api.interceptors.response.use(
 );
 
 // ── ML helpers ────────────────────────────────────────────────────────────────
-// Prompt 2: this now starts the job and resolves quickly with { jobId }.
-// Live progress + the final result arrive over Socket.IO (see
-// context/SocketContext.jsx -> subscribeToJob). getJobResult() below is a
-// REST fallback if the socket connection was missed/dropped.
+// Requirement 2/3/4/8/9: this now returns one of three response shapes —
+//   { cached: true,  status: "cached",  result }       -> already analyzed, no jobId
+//   { cached: false, status: "running", jobId|null }    -> someone else is already running it
+//   { cached: false, status: "started", jobId }          -> this call just started a new job
+// AnalysisPanel.jsx branches on `cached`/`status`, not just `jobId`.
 export const analyzeYears = (startYear, endYear) =>
   api.post("/ml/analyze", { startYear, endYear });
+
+// NEW — Requirement 8/9: poll an analysis record. Used when the backend
+// responds with status:"running" but no jobId yet (another request owns
+// it and hasn't attached a Python job_id to it yet), so this component
+// can keep checking until a jobId appears (or the analysis finishes).
+export const getAnalysisStatus = (analysisId) =>
+  api.get(`/ml/analysis/${analysisId}`);
 
 export const getJobResult = (jobId) =>
   api.get(`/ml/result/${jobId}`);

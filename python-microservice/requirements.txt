@@ -3,6 +3,8 @@ flask-cors
 flask-socketio
 python-socketio
 pyshp
+pymongo
+boto3
 numpy
 tensorflow
 rasterio

@@ -113,6 +113,16 @@ from utils.data_utils import (
     NDVI_CHANNEL_IDX, NDBI_CHANNEL_IDX,
 )
 
+# ── GridFS model storage + object-storage TIFF abstraction ──────────────────
+# Requirements 1/5/13: routes model + data-file resolution through
+# config.MODEL_STORAGE_MODE / DATA_STORAGE_MODE instead of always
+# assuming a fixed local path. Defaults reproduce the exact previous
+# local-dev behaviour (MODEL_STORAGE_MODE=local, DATA_STORAGE_MODE=local)
+# — nothing below changes any existing local run.
+import config
+from inference import model_loader
+from storage import object_store
+
 logger = logging.getLogger(__name__)
 
 # ── Performance configuration (all env-overridable; defaults chosen to be
@@ -344,7 +354,11 @@ def _model_reliability(models_dir: str) -> dict:
     treat None as "not available" and say so, never substitute a made-up
     figure.
     """
-    path = os.path.join(models_dir, "training_summary.json")
+    # Requirement 1.10 — resolved the same local-vs-GridFS way as the
+    # models themselves, instead of always assuming a local models_dir
+    # path. Falls back to the old direct path if model_loader can't find
+    # it (e.g. an older local-only setup), so this never regresses.
+    path = model_loader.get_metadata_file("training_summary.json") or os.path.join(models_dir, "training_summary.json")
     defaults = {
         # Siamese
         "siamese_val_loss":               None,
@@ -458,12 +472,19 @@ class GeoTemporalPredictor:
         self._init_models()
 
     def _init_models(self):
-        self.siamese_model, _ = _load_model(self.models_dir, "siamese_model")
-        self.unet_model,    _ = _load_model(self.models_dir, "unet_model")
+        # Requirement 1/13 — models now come from model_loader.load_models(),
+        # which resolves local-vs-GridFS (config.MODEL_STORAGE_MODE) and
+        # keeps the loaded models cached in memory for the whole process,
+        # so this is only ever a real load once per process — every
+        # GeoTemporalPredictor instance and every request after that reuses
+        # the same in-memory models. Nothing about local dev changes: the
+        # default MODEL_STORAGE_MODE=local reads straight from
+        # self.models_dir (== config.LOCAL_MODELS_DIR), exactly as before.
+        self.siamese_model, self.unet_model = model_loader.load_models()
         if self.siamese_model is None:
-            logger.warning("Siamese model not found in %s", self.models_dir)
+            logger.warning("Siamese model not found (mode=%s, dir=%s)", config.MODEL_STORAGE_MODE, self.models_dir)
         if self.unet_model is None:
-            logger.warning("U-Net model not found in %s", self.models_dir)
+            logger.warning("U-Net model not found (mode=%s, dir=%s)", config.MODEL_STORAGE_MODE, self.models_dir)
 
         self._build_infer_fns()
         self._warmup()
@@ -1308,11 +1329,39 @@ class GeoTemporalPredictor:
         load_year_data() doesn't already do is reading the georeferencing
         transform/CRS directly from the Sentinel TIF (needed for Chunk 15
         lat/lon, not needed during training).
-        """
-        s_path = os.path.join(self.data_dir, "sentinel", f"VJA_S2_{year}.tif")
 
-        if not os.path.exists(s_path):
-            raise FileNotFoundError(f"Sentinel file not found: {s_path}")
+        Requirement 5 — file resolution now goes through
+        storage/object_store.py instead of always assuming a fixed local
+        path. In the default DATA_STORAGE_MODE=local this is byte-for-byte
+        the same lookup as before (LOCAL_DATA_DIR == self.data_dir). In
+        DATA_STORAGE_MODE=object_storage, the sentinel + label TIFFs for
+        this year are downloaded once into DATA_CACHE_DIR (preserving the
+        same sentinel/label subfolder layout), and load_year_data() is then
+        pointed at that cache dir — so data_utils.py itself needed ZERO
+        changes.
+        """
+        sentinel_rel = os.path.join("sentinel", f"VJA_S2_{year}.tif")
+
+        if config.DATA_STORAGE_MODE == "object_storage":
+            s_path = object_store.resolve_local_path(sentinel_rel)
+            # Pre-fetch the matching label file too (tries "label/" then
+            # "labels/", same fallback load_year_data() already does) so
+            # it's already cached locally by the time load_year_data() runs.
+            label_rel_primary = os.path.join("label", f"VJA_DW_Label_{year}.tif")
+            label_rel_fallback = os.path.join("labels", f"VJA_DW_Label_{year}.tif")
+            try:
+                object_store.resolve_local_path(label_rel_primary)
+            except Exception:
+                try:
+                    object_store.resolve_local_path(label_rel_fallback)
+                except Exception as exc:
+                    logger.warning("Could not pre-fetch label TIFF for year %d: %s", year, exc)
+            effective_data_dir = config.DATA_CACHE_DIR
+        else:
+            s_path = os.path.join(self.data_dir, sentinel_rel)
+            if not os.path.exists(s_path):
+                raise FileNotFoundError(f"Sentinel file not found: {s_path}")
+            effective_data_dir = self.data_dir
 
         with rasterio.open(s_path) as src:
             transform = src.transform
@@ -1321,7 +1370,7 @@ class GeoTemporalPredictor:
         # Single source of truth for image + label loading. Returns the
         # already-normalized, already-10-channel (8 bands + NDVI + NDBI)
         # image, plus the sanitized label map.
-        img, lbl = load_year_data(self.data_dir, year)
+        img, lbl = load_year_data(effective_data_dir, year)
 
         return img, lbl, transform, crs
 
@@ -1423,9 +1472,20 @@ class GeoTemporalPredictor:
         return np.array(pil.resize((size[0], size[1]), Image.NEAREST))
 
     def _color_tif(self, year: int, size: tuple) -> str | None:
-        path = os.path.join(self.data_dir, "color", f"VJA_DW_Color_{year}.tif")
-        if not os.path.exists(path):
-            return None
+        color_rel = os.path.join("color", f"VJA_DW_Color_{year}.tif")
+
+        if config.DATA_STORAGE_MODE == "object_storage":
+            if not object_store.exists(color_rel):
+                return None
+            try:
+                path = object_store.resolve_local_path(color_rel)
+            except Exception as exc:
+                logger.warning("color TIF fetch failed (%d): %s", year, exc)
+                return None
+        else:
+            path = os.path.join(self.data_dir, color_rel)
+            if not os.path.exists(path):
+                return None
         try:
             with rasterio.open(path) as src:
                 data = src.read()

@@ -1,27 +1,35 @@
 /**
- * AnalysisPanel.jsx  (v3)  —  Prompt 2 (live WebSocket progress) + Prompt 3 (ETA)
+ * AnalysisPanel.jsx  (v4)  —  Prompt 2 (live WebSocket progress) + Prompt 3 (ETA)
+ *                              + exact year-pair result cache (Requirement 2/8/9/10)
  * ====================================================================================
- * v3 changes vs the Prompt-1-only version:
- *   - POST /api/ml/analyze now returns { jobId } immediately (Prompt 2's
- *     backend change). This component joins that job's Socket.IO room via
- *     useSocket().subscribeToJob() and drives the stage tracker from REAL
- *     "progress" events sent by predict.py, not a simulated timer.
- *   - Adds a live "Estimated remaining time" readout (Prompt 3, useETA
- *     hook) computed from actual elapsed time + real stage timestamps —
- *     nothing hardcoded.
- *   - Final result arrives via the "complete" socket event. If the socket
- *     dropped mid-run, a fallback poll to GET /api/ml/result/:jobId
- *     recovers the result so a flaky connection can't strand the user on
- *     the loading screen forever.
+ * v4 changes vs v3:
+ *   - POST /api/ml/analyze now returns one of THREE shapes, from the
+ *     backend's cache check (services/analysisCache.js):
+ *       { cached: true,  status: "cached",  result }      -> already analyzed
+ *       { cached: false, status: "running", jobId|null }   -> someone else already running it
+ *       { cached: false, status: "started", jobId }         -> this call just started it
+ *   - CACHED: per Requirement 10, we do NOT show a fake inference
+ *     progress bar. A brief "Existing result found — loading saved
+ *     result…" banner is shown instead, then the result is handed
+ *     straight to onResult().
+ *   - RUNNING with no jobId yet: another request already owns this
+ *     exact year pair but hasn't attached a Python job_id to it yet.
+ *     This component polls GET /api/ml/analysis/:analysisId (Requirement
+ *     8/9) until a jobId appears (then subscribes normally) or the
+ *     analysis finishes/fails.
+ *   - STARTED: unchanged from v3 — subscribes to the job's Socket.IO
+ *     room and drives the real stage tracker + ETA exactly as before.
+ *
+ * Nothing about the live-progress/ETA machinery itself changed.
  */
 
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Calendar, Play, Loader2, AlertCircle, CheckCircle2,
-  Satellite, ArrowLeftRight, Sparkles, Radar, Clock,
+  Satellite, ArrowLeftRight, Sparkles, Radar, Clock, DatabaseZap,
 } from "lucide-react";
-import { analyzeYears, getAvailableYears, getJobResult } from "../config/api";
+import { analyzeYears, getAvailableYears, getJobResult, getAnalysisStatus } from "../config/api";
 import { useSocket } from "../context/SocketContext";
 import useETA from "../hooks/useETA";
 import StageProgressTracker, { PIPELINE_STAGES } from "./StageProgressTracker";
@@ -101,6 +109,11 @@ export default function AnalysisPanel({ onResult }) {
   const [status,      setStatus]      = useState("idle"); // idle|loading|done|error
   const [error,       setError]       = useState("");
   const [jobId,       setJobId]       = useState(null);
+  // Requirement 10 — true once the backend told us this exact year pair
+  // was already fully analyzed (status:"cached"), so we skip the fake
+  // inference-progress UI entirely and show a short "loading saved
+  // result" state instead.
+  const [cachedNotice, setCachedNotice] = useState(false);
   // Prompt 2: real stage index driven by socket "progress" events (no more
   // simulated setTimeout timeline).
   const [stageIndex,  setStageIndex]  = useState(0);
@@ -109,8 +122,11 @@ export default function AnalysisPanel({ onResult }) {
   const [stageTimestamps, setStageTimestamps] = useState({});
 
   const pollRef = useRef(null);
+  // Requirement 8/9 — separate poll timer used only while waiting for
+  // ANOTHER request's job_id to attach to an already-running analysis.
+  const attachPollRef = useRef(null);
 
-  const { etaLabel, elapsedLabel } = useETA(status === "loading", stageIndex, stageTimestamps, PIPELINE_STAGES.length);
+  const { etaLabel, elapsedLabel } = useETA(status === "loading" && !cachedNotice, stageIndex, stageTimestamps, PIPELINE_STAGES.length);
 
   // Derive a 0-100 progress % from stage index for the bar/satellite —
   // real, not simulated: each completed stage is an equal 1/12 slice.
@@ -120,6 +136,11 @@ export default function AnalysisPanel({ onResult }) {
     getAvailableYears()
       .then(r => { if (r.data?.years?.length) setYears(r.data.years); })
       .catch(() => {});
+  }, []);
+
+  // Clean up the "waiting for another request's jobId" poller on unmount.
+  useEffect(() => {
+    return () => clearInterval(attachPollRef.current);
   }, []);
 
   // ── Prompt 2: subscribe to the job's live progress once we have a jobId ──
@@ -174,6 +195,37 @@ export default function AnalysisPanel({ onResult }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
 
+  // ── Requirement 8/9 — waiting for ANOTHER request's job to attach ────────
+  // Called when the backend responds { status: "running", jobId: null } —
+  // this exact year pair is already being computed by a different
+  // request, but that request hasn't attached a Python job_id yet. Poll
+  // until it does (then subscribe normally), or until the analysis
+  // finishes/fails outright.
+  const pollForJobId = (analysisId) => {
+    clearInterval(attachPollRef.current);
+    attachPollRef.current = setInterval(async () => {
+      try {
+        const { data } = await getAnalysisStatus(analysisId);
+        if (data.status === "completed") {
+          clearInterval(attachPollRef.current);
+          setStageIndex(PIPELINE_STAGES.length);
+          setStatus("done");
+          onResult(data.result);
+        } else if (data.status === "failed") {
+          clearInterval(attachPollRef.current);
+          setError(data.errorMessage || "Analysis failed.");
+          setStatus("error");
+        } else if (data.jobId) {
+          clearInterval(attachPollRef.current);
+          setJobId(data.jobId);
+        }
+        // else: still running with no jobId yet — keep polling
+      } catch {
+        // transient — try again next tick
+      }
+    }, 3000);
+  };
+
   const handleSwap = () => {
     const a = startYear, b = endYear;
     setStartYear(b);
@@ -190,9 +242,32 @@ export default function AnalysisPanel({ onResult }) {
     setStageIndex(0);
     setStageTimestamps({});
     setJobId(null);
+    setCachedNotice(false);
+    clearInterval(attachPollRef.current);
+
     try {
       const { data } = await analyzeYears(startYear, endYear);
-      if (!data.success || !data.jobId) throw new Error(data.message || "Could not start analysis.");
+      if (!data.success) throw new Error(data.message || "Could not start analysis.");
+
+      if (data.cached) {
+        // Requirement 10 — already analyzed with the current model/
+        // pipeline version. No fake progress bar; show a short "loading
+        // saved result" state and hand the result straight through.
+        setCachedNotice(true);
+        setStageIndex(PIPELINE_STAGES.length);
+        setTimeout(() => { setStatus("done"); onResult(data.result); }, 350);
+        return;
+      }
+
+      if (data.status === "running" && !data.jobId) {
+        // Requirement 8 — another request already owns this exact year
+        // pair; wait for its job to attach instead of starting our own.
+        pollForJobId(data.analysisId);
+        return;
+      }
+
+      // status is "running" (with jobId already attached) or "started" —
+      // either way, subscribe to that job's live progress normally.
       setJobId(data.jobId);
     } catch (err) {
       setError(err.response?.data?.message || err.message || "Analysis failed.");
@@ -279,8 +354,27 @@ export default function AnalysisPanel({ onResult }) {
           )}
         </AnimatePresence>
 
+        {/* Requirement 10 — cached result: no fake progress bar, just a
+            short, honest "already computed" notice. */}
         <AnimatePresence>
-          {status === "loading" && (
+          {status === "loading" && cachedNotice && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="flex items-center gap-2.5 px-4 py-3.5 rounded-xl text-sm mb-4"
+              style={{ background: "rgba(34,197,94,0.08)", border: "1px solid rgba(34,197,94,0.2)", color: "#4ade80" }}
+            >
+              <DatabaseZap size={15} className="shrink-0" />
+              <span style={{ fontFamily: "Inter, sans-serif" }}>
+                Existing result found for this year pair — loading saved result…
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {status === "loading" && !cachedNotice && (
             <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mb-5 overflow-hidden">
               <div className="rounded-2xl p-6 flex flex-col gap-5" style={{ background: "rgba(0,0,0,0.25)", border: "1px solid rgba(255,255,255,0.06)" }}>
                 <div>
@@ -293,28 +387,32 @@ export default function AnalysisPanel({ onResult }) {
                   </div>
 
                   <AnimatePresence mode="wait">
-                    <motion.p key={stageIndex} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.3 }} className="text-xs text-[#A1A1AA] text-center flex items-center justify-center gap-1.5" style={{ fontFamily: "Inter, sans-serif" }}>
+                    <motion.p key={jobId ? stageIndex : "waiting"} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.3 }} className="text-xs text-[#A1A1AA] text-center flex items-center justify-center gap-1.5" style={{ fontFamily: "Inter, sans-serif" }}>
                       <Radar size={11} className="text-red-400 animate-pulse" />
-                      {PIPELINE_STAGES[Math.min(stageIndex, PIPELINE_STAGES.length - 1)]}
-                      <span className="text-[#555] ml-1">· {progress}%</span>
+                      {jobId
+                        ? <>{PIPELINE_STAGES[Math.min(stageIndex, PIPELINE_STAGES.length - 1)]}<span className="text-[#555] ml-1">· {progress}%</span></>
+                        : "This year pair is already being analyzed — waiting to attach to the running job…"}
                     </motion.p>
                   </AnimatePresence>
 
-                  {/* Prompt 3 — live ETA + elapsed */}
-                  <div className="flex items-center justify-center gap-4 mt-3">
-                    <span className="flex items-center gap-1.5 text-xs text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>
-                      <Clock size={11} /> Elapsed: <span className="text-white font-medium">{elapsedLabel || "0s"}</span>
-                    </span>
-                    <span className="flex items-center gap-1.5 text-xs text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>
-                      <Clock size={11} className="text-orange-400" /> Remaining:{" "}
-                      <span className="text-white font-medium">
-                        {etaLabel || "Estimating…"}
+                  {/* Prompt 3 — live ETA + elapsed (only meaningful once we
+                      have a jobId to actually drive real stage timestamps) */}
+                  {jobId && (
+                    <div className="flex items-center justify-center gap-4 mt-3">
+                      <span className="flex items-center gap-1.5 text-xs text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>
+                        <Clock size={11} /> Elapsed: <span className="text-white font-medium">{elapsedLabel || "0s"}</span>
                       </span>
-                    </span>
-                  </div>
+                      <span className="flex items-center gap-1.5 text-xs text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>
+                        <Clock size={11} className="text-orange-400" /> Remaining:{" "}
+                        <span className="text-white font-medium">
+                          {etaLabel || "Estimating…"}
+                        </span>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <StageProgressTracker currentStageIndex={stageIndex} />
+                <StageProgressTracker currentStageIndex={jobId ? stageIndex : 0} />
               </div>
             </motion.div>
           )}
@@ -333,7 +431,8 @@ export default function AnalysisPanel({ onResult }) {
           aria-label="Run analysis"
         >
           {status === "idle" && (<><Play size={15} fill="currentColor" /> Analyze Change Detection</>)}
-          {status === "loading" && (<><Loader2 size={15} className="animate-spin" /> Processing…  {progress}%</>)}
+          {status === "loading" && cachedNotice && (<><DatabaseZap size={15} /> Loading saved result…</>)}
+          {status === "loading" && !cachedNotice && (<><Loader2 size={15} className="animate-spin" /> Processing…  {progress}%</>)}
           {status === "done" && (<><CheckCircle2 size={15} /> Analysis Complete</>)}
           {status === "error" && (<><Play size={15} fill="currentColor" /> Retry Analysis</>)}
         </motion.button>

@@ -16,9 +16,21 @@
  *
  * Does not change any REST route — /api/ml/* still exists exactly as
  * before; this only adds the realtime side-channel for progress.
+ *
+ * CHANGE — Requirement 2/8/15: on "complete", in addition to relaying
+ * the event to the browser (unchanged), this now also persists the
+ * job's TRUE FINAL outcome into TemporalAnalysisResult via
+ * services/analysisCache.js. This is intentionally done HERE rather
+ * than in mlController.js, because:
+ *   - it's the one place that reliably sees every job's outcome,
+ *     regardless of which HTTP request originally started it or
+ *     whether that request's connection is still open;
+ *   - it keeps a job from being left stuck in "running" forever
+ *     (Requirement 15) even if the original requester disconnects.
  */
 
 const { io: ioClient } = require("socket.io-client");
+const { markCompletedByJobId, markFailedByJobId } = require("../services/analysisCache");
 
 const PYTHON_BASE = process.env.PYTHON_API_URL || "http://localhost:5001";
 
@@ -46,10 +58,27 @@ function initMlSocketRelay(io) {
     io.to(data.job_id).emit("progress", data);
   });
 
-  // Relay completion -> the Node room for that job_id
-  pySocket.on("complete", (data) => {
+  // Relay completion -> the Node room for that job_id, AND persist the
+  // outcome into TemporalAnalysisResult (Requirement 2/8/15).
+  pySocket.on("complete", async (data) => {
     if (!data?.job_id) return;
     io.to(data.job_id).emit("complete", data);
+
+    try {
+      if (data.success) {
+        await markCompletedByJobId(data.job_id, data.result);
+      } else {
+        await markFailedByJobId(data.job_id, data.error);
+      }
+    } catch (err) {
+      // Non-fatal for the live user (they already got the socket event
+      // above) — but log loudly, since a failure here means the cache
+      // record is left stuck at "running" until manually corrected.
+      console.error(
+        `⚠️  Could not persist analysis-cache outcome for job ${data.job_id}:`,
+        err.message
+      );
+    }
   });
 
   // ── React -> Node: browser joins the room for its job_id ──────────────────
