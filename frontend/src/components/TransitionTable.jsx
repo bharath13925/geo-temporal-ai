@@ -5,10 +5,19 @@
  *   Rank | Transition | Area (ha) | % of changed pixels
  * Animated row-by-row reveal, hover highlight, and a mini progress bar
  * baked into each row for quick visual scanning.
+ *
+ * FIX: each row now shows a small color swatch using the exact same
+ * deterministic transition color as the Transition Map / legend
+ * (getTransitionColor, sourced from result.transition_colors when
+ * available) — previously this table had no visual tie to the map's
+ * colors at all, only per-class badge colors, so a row here gave the
+ * user no way to spot it on the map. `result` is an optional new prop;
+ * omitting it just hides the swatch (fully backwards compatible).
  */
 
 import { motion } from "framer-motion";
 import { ArrowRight, Layers } from "lucide-react";
+import { getTransitionColor } from "../utils/transitionColors";
 
 const CLASS_COLORS = {
   0: "#0061FF",   // Water
@@ -40,7 +49,7 @@ function ClassBadge({ name, classId }) {
   );
 }
 
-export default function TransitionTable({ transitions = [], totalChanged = 0 }) {
+export default function TransitionTable({ transitions = [], totalChanged = 0, result = null }) {
   if (!transitions.length) return null;
 
   return (
@@ -76,14 +85,14 @@ export default function TransitionTable({ transitions = [], totalChanged = 0 }) 
 
       {/* Table */}
       <div className="overflow-x-auto -mx-2 px-2">
-        <table className="w-full border-collapse min-w-[480px]">
+        <table className="w-full border-collapse min-w-[520px]">
           <thead>
             <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
-              {["Rank", "Transition", "Area (ha)", "% of change"].map((h, i) => (
+              {["", "Rank", "Transition", "Area (ha)", "% of change"].map((h, i) => (
                 <th
-                  key={h}
+                  key={h || "swatch"}
                   className={`pb-2.5 text-xs font-semibold tracking-wider uppercase text-[#666] ${
-                    i === 0 ? "text-left w-10" : i === 1 ? "text-left" : "text-right"
+                    i === 0 ? "w-4" : i === 1 ? "text-left w-10" : i === 2 ? "text-left" : "text-right"
                   }`}
                   style={{ fontFamily: "Inter, sans-serif" }}
                 >
@@ -96,6 +105,7 @@ export default function TransitionTable({ transitions = [], totalChanged = 0 }) 
             {transitions.map((t, i) => {
               const pct = totalChanged > 0 ? (t.pixel_count / totalChanged) * 100 : 0;
               const areaHa = (t.pixel_count * 100) / 10_000; // 10m x 10m pixels
+              const swatchColor = getTransitionColor(result, t.label, t.from_name, t.to_name);
               return (
                 <motion.tr
                   key={i}
@@ -106,6 +116,13 @@ export default function TransitionTable({ transitions = [], totalChanged = 0 }) 
                   className="cursor-default"
                   style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}
                 >
+                  <td className="py-2.5 pr-1">
+                    <span
+                      className="block w-3 h-3 rounded-sm shrink-0"
+                      style={{ background: swatchColor, border: "1px solid rgba(255,255,255,0.2)" }}
+                      title="Matches this transition's color on the Transition Map"
+                    />
+                  </td>
                   <td className="py-2.5">
                     <span
                       className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold"
@@ -139,7 +156,7 @@ export default function TransitionTable({ transitions = [], totalChanged = 0 }) 
                       >
                         <motion.div
                           className="h-full rounded-full"
-                          style={{ background: "linear-gradient(90deg, #EF4444, #F97316)" }}
+                          style={{ background: swatchColor }}
                           initial={{ width: 0 }}
                           animate={{ width: `${pct}%` }}
                           transition={{ duration: 0.7, delay: 0.04 * i + 0.1 }}

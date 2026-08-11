@@ -3,11 +3,20 @@
  * =================================================
  * Displays the 5 base-64 PNG maps returned by the Python service:
  *   beforeMap, afterMap, changeMap, transitionMap, confidenceMap
+ *
+ * FIX (transition legend): same bug/fix as InteractiveMapViewer.jsx — the
+ * transitionMap legend is now built dynamically from `result.transition_
+ * stats`/`result.transition_colors` instead of a fixed ~6-entry array, so
+ * this "Classic Tabs" viewer never disagrees with the map pixels or the
+ * TransitionTable again. Requires `result` (not just `maps`) as a prop now
+ * so it can read transition_stats/transition_colors — callers already
+ * have the full result object available (Dashboard.jsx / AnalysisDetails.jsx).
  */
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Map, Layers, Activity, ArrowLeftRight, Gauge } from "lucide-react";
+import { Map, Layers, ArrowLeftRight, Gauge } from "lucide-react";
+import { buildTransitionLegend } from "../utils/transitionColors";
 
 const TABS = [
   { key: "beforeMap",     label: "Before",      icon: Map,          color: "#A1A1AA" },
@@ -17,20 +26,14 @@ const TABS = [
   { key: "confidenceMap", label: "Confidence",  icon: Gauge,        color: "#A78BFA" },
 ];
 
-const MAP_LEGENDS = {
+// changeMap / confidenceMap are fixed tier scales from predict.py's
+// coloring rules — genuinely static, unlike the transition legend.
+const STATIC_LEGENDS = {
   beforeMap:     null,
   afterMap:      null,
   changeMap: [
     { color: "#EF4444", label: "Changed pixel" },
     { color: "#1e1e28", label: "No change" },
-  ],
-  transitionMap: [
-    { color: "#dc3232", label: "Trees → Built" },
-    { color: "#FF8C00", label: "Crops → Built" },
-    { color: "#A000C8", label: "Water → Built" },
-    { color: "#C86400", label: "Bare → Built" },
-    { color: "#0078DC", label: "→ Water" },
-    { color: "#A0A0A0", label: "Other" },
   ],
   confidenceMap: [
     { color: "#111", label: "Low confidence" },
@@ -39,7 +42,16 @@ const MAP_LEGENDS = {
   ],
 };
 
-export default function MapViewer({ maps, yearStart, yearEnd }) {
+/**
+ * @param {object} maps - result.maps (base64 PNGs) — unchanged prop
+ * @param {number} yearStart / yearEnd - unchanged props
+ * @param {object} [result] - full result object, used only to build the
+ *   dynamic transition legend (falls back to no legend if not passed, so
+ *   this stays backwards-compatible with any existing caller).
+ * @param {object[]} [transitionStats] - result.transition_stats, if the
+ *   caller prefers to pass it directly instead of the full result.
+ */
+export default function MapViewer({ maps, yearStart, yearEnd, result, transitionStats }) {
   const [active, setActive] = useState("changeMap");
 
   if (!maps) return null;
@@ -52,7 +64,13 @@ export default function MapViewer({ maps, yearStart, yearEnd }) {
     confidenceMap: "Confidence",
   };
 
-  const legend = MAP_LEGENDS[active];
+  const stats = transitionStats || result?.transition_stats || [];
+  const transitionLegend = useMemo(
+    () => (result ? buildTransitionLegend(result, stats) : []),
+    [result, stats]
+  );
+
+  const legend = active === "transitionMap" ? transitionLegend : STATIC_LEGENDS[active];
 
   return (
     <motion.div
@@ -125,9 +143,9 @@ export default function MapViewer({ maps, yearStart, yearEnd }) {
             )}
 
             {/* Legend overlay */}
-            {legend && (
+            {legend && legend.length > 0 && (
               <div
-                className="absolute bottom-3 left-3 rounded-xl px-3 py-2 flex flex-col gap-1.5"
+                className="absolute bottom-3 left-3 rounded-xl px-3 py-2 flex flex-col gap-1.5 max-h-[220px] overflow-y-auto"
                 style={{
                   background: "rgba(5,5,5,0.75)",
                   border: "1px solid rgba(255,255,255,0.1)",

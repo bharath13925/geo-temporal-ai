@@ -8,6 +8,13 @@
  *   3. Analysis Summary    -> builds a one-page PDF (via jsPDF) with the
  *                            key metrics, NDVI/NDBI evidence, and top
  *                            transitions
+ *
+ * FIX (Change Hotspots feature): the GeoJSON export's per-hotspot
+ * properties now also include `percentage` and `is_policy_sensitive` —
+ * both already present on `result.change_hotspots[]` records from
+ * predict.py (Change 26) — so anyone opening the exported file in QGIS/
+ * a GIS tool can filter/symbolize by policy-sensitivity there too. No
+ * other export logic changed.
  */
 
 import { useState } from "react";
@@ -85,6 +92,9 @@ function downloadHotspotsGeoJSON(result) {
           confidence: h.confidence,
           from_class: h.from_class,
           to_class: h.to_class,
+          // Change 26 — already computed by predict.py, just surfaced here.
+          percentage: h.percentage,
+          is_policy_sensitive: h.is_policy_sensitive,
         },
       })),
   };

@@ -17,6 +17,14 @@
  * MongoDB via POST /api/history/save (see config/api.js -> historyController.js)
  * immediately after the Python microservice returns a result. The "Analysis
  * Results" quick-link now opens the full History page.
+ *
+ * FIX (transition color consistency): MapViewer / TransitionTable /
+ * TransitionFilter / ChangeHotspotsCard now all receive the full `result`
+ * object so they can color-match transitions against the backend's
+ * deterministic `result.transition_colors` (see utils/transitionColors.js)
+ * — the Transition Map, its legend, the ranked table, the filter dropdown,
+ * and the hotspot list can no longer disagree about what color a given
+ * transition is.
  */
 
 import { useState, useEffect } from "react";
@@ -49,8 +57,13 @@ import ClassLegend              from "../components/ClassLegend";
 import DownloadPanel            from "../components/DownloadPanel";
 import WorkflowDiagram          from "../components/WorkflowDiagram";
 import ChangeHotspotsCard       from "../components/ChangeHotspotsCard";
+import HotspotControls          from "../components/HotspotControls";
 import ResolutionDisclaimer     from "../components/ResolutionDisclaimer";
 import { Map as MapIcon, GitCompareArrows } from "lucide-react";
+import {
+  HOTSPOT_TYPE, RANKING_MODE, DEFAULT_PAGE_SIZE,
+  getVisibleHotspots, getHotspotEmptyStateMessage, filterHotspotsByType,
+} from "../utils/hotspotFilters";
 
 // ── Token expiry countdown ────────────────────────────────────────────────────
 function useCountdown(expiryMs) {
@@ -196,6 +209,13 @@ export default function Dashboard() {
   const [confidenceTier, setConfidenceTier] = useState("all");
   // Prompt 8 — client-side transition filter (e.g. "Trees → Built Area").
   const [transitionFilter, setTransitionFilter] = useState("all");
+  // Change Hotspots feature — independent of transitionFilter above (which
+  // still only drives the Transition Table). "Top 10 Overall" is the
+  // required default (Section 1). None of these ever trigger a network
+  // call — see utils/hotspotFilters.js.
+  const [hotspotType, setHotspotType] = useState(HOTSPOT_TYPE.TOP10);
+  const [hotspotRanking, setHotspotRanking] = useState(RANKING_MODE.TOP10);
+  const [hotspotVisibleCount, setHotspotVisibleCount] = useState(DEFAULT_PAGE_SIZE);
   // Prompt 4/6 — which map view is showing.
   const [mapView, setMapView] = useState("interactive"); // interactive | swipe | classic
 
@@ -235,6 +255,9 @@ export default function Dashboard() {
     setConfidenceTier("all");
     setTransitionFilter("all");
     setMapView("interactive");
+    setHotspotType(HOTSPOT_TYPE.TOP10);
+    setHotspotRanking(RANKING_MODE.TOP10);
+    setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
 
     setSaveStatus("saving");
     try {
@@ -535,6 +558,7 @@ export default function Dashboard() {
                         maps={result.maps}
                         yearStart={result.year_start}
                         yearEnd={result.year_end}
+                        result={result}
                       />
                     )}
                     <ClassLegend compact />
@@ -545,10 +569,12 @@ export default function Dashboard() {
                       transitionStats={result.transition_stats || []}
                       value={transitionFilter}
                       onChange={setTransitionFilter}
+                      result={result}
                     />
                     <TransitionTable
                       transitions={filterByTransition(result.transition_stats || [], transitionFilter)}
                       totalChanged={result.changed_pixels || 0}
+                      result={result}
                     />
                     <ClassDistributionChart
                       distBefore={result.class_distribution_before}
@@ -559,37 +585,70 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                {/* Prompts 7+8 — confidence AND transition filters, both applied
-                    to hotspots + their stats (client-side, no re-inference) */}
+                {/* Change Hotspots — "Top 10 Overall" / "Policy-Sensitive" /
+                    "All Transitions" / specific-transition views, all
+                    client-side slices of the SAME stored analysis result.
+                    Confidence filtering is the same, unchanged
+                    ConfidenceFilter component/thresholds as before. None of
+                    these controls ever call the API — see
+                    utils/hotspotFilters.js. */}
                 {result.change_hotspots?.length > 0 && (() => {
-                  const byConfidence = filterHotspotsByConfidence(result.change_hotspots, confidenceTier);
-                  const filtered = filterByTransition(byConfidence, transitionFilter);
-                  const counts = Object.keys(CONFIDENCE_TIERS).reduce((acc, tier) => {
-                    acc[tier] = filterByTransition(filterHotspotsByConfidence(result.change_hotspots, tier), transitionFilter).length;
+                  const { items, total, hasMore } = getVisibleHotspots({
+                    hotspots: result.change_hotspots,
+                    hotspotType,
+                    confidenceTier,
+                    rankingMode: hotspotRanking,
+                    visibleCount: hotspotVisibleCount,
+                  });
+                  // Dynamic per-tier counts, scoped to the CURRENT hotspot
+                  // type filter, so switching Hotspot Type keeps the
+                  // Confidence pill counts honest (Section 8 — combined
+                  // filtering).
+                  const typeFiltered = filterHotspotsByType(result.change_hotspots, hotspotType);
+                  const confidenceCounts = Object.keys(CONFIDENCE_TIERS).reduce((acc, tier) => {
+                    acc[tier] = filterHotspotsByConfidence(typeFiltered, tier).length;
                     return acc;
                   }, {});
                   return (
                     <div className="flex flex-col gap-4">
                       <div className="flex items-center justify-between flex-wrap gap-3">
-                        <ConfidenceFilter value={confidenceTier} onChange={setConfidenceTier} counts={counts} />
-                        <TransitionFilter
-                          transitionStats={result.transition_stats || []}
-                          value={transitionFilter}
-                          onChange={setTransitionFilter}
+                        <HotspotControls
+                          hotspots={result.change_hotspots}
+                          hotspotType={hotspotType}
+                          onHotspotTypeChange={(v) => {
+                            setHotspotType(v);
+                            setHotspotRanking(RANKING_MODE.TOP10);
+                            setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
+                          }}
+                          rankingMode={hotspotRanking}
+                          onRankingChange={(v) => {
+                            setHotspotRanking(v);
+                            setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
+                          }}
                         />
+                        <ConfidenceFilter value={confidenceTier} onChange={setConfidenceTier} counts={confidenceCounts} />
                       </div>
-                      {filtered.length > 0 ? (
-                        <ChangeHotspotsCard
-                          hotspots={filtered}
-                          onSelect={setFocusHotspot}
-                          selectedHotspot={focusHotspot}
-                        />
+                      {items.length > 0 ? (
+                        <>
+                          <ChangeHotspotsCard
+                            hotspots={items}
+                            onSelect={setFocusHotspot}
+                            selectedHotspot={focusHotspot}
+                            result={result}
+                          />
+                          {hasMore && (
+                            <button
+                              onClick={() => setHotspotVisibleCount((c) => c + DEFAULT_PAGE_SIZE)}
+                              className="self-center px-5 py-2.5 rounded-xl text-xs font-medium text-white cursor-pointer"
+                              style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
+                            >
+                              Load more ({total - items.length} remaining)
+                            </button>
+                          )}
+                        </>
                       ) : (
                         <p className="text-sm text-[#666] text-center py-6" style={{ fontFamily: "Inter, sans-serif" }}>
-                          No hotspots match the current filters
-                          {confidenceTier !== "all" ? ` ("${CONFIDENCE_TIERS[confidenceTier].label}" confidence` : ""}
-                          {transitionFilter !== "all" ? `${confidenceTier !== "all" ? ", " : "("}"${transitionFilter}"` : ""}
-                          {(confidenceTier !== "all" || transitionFilter !== "all") ? ")" : "."}
+                          {getHotspotEmptyStateMessage(hotspotType, confidenceTier)}
                         </p>
                       )}
                     </div>

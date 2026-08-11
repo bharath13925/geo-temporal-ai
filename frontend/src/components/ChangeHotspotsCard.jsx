@@ -5,15 +5,23 @@
  * `change_hotspots` field (connected-component analysis, sorted by area
  * descending). Each hotspot shows its dominant transition, area,
  * confidence, and centroid coordinates.
+ *
+ * FIX: each row's transition text now has a small color dot matching the
+ * exact same deterministic color shown on the Transition Map/legend/
+ * table (getTransitionColor) — an optional new `result` prop; omitting
+ * it just hides the dot, so this stays backwards compatible with any
+ * existing caller.
  */
 
 import { motion } from "framer-motion";
 import { MapPin, Flame, ArrowRight, Crosshair } from "lucide-react";
+import { getTransitionColor } from "../utils/transitionColors";
 
-function HotspotRow({ hotspot, rank, delay, onSelect, isSelected }) {
+function HotspotRow({ hotspot, rank, delay, onSelect, isSelected, result }) {
   const { transition, area_ha, confidence, lat, lon } = hotspot;
   const confColor = confidence >= 80 ? "#4ade80" : confidence >= 60 ? "#facc15" : "#f87171";
   const clickable = lat != null && lon != null && !!onSelect;
+  const transitionColor = getTransitionColor(result, transition, hotspot.from_class, hotspot.to_class);
 
   return (
     <motion.div
@@ -43,8 +51,27 @@ function HotspotRow({ hotspot, rank, delay, onSelect, isSelected }) {
       </span>
 
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-white truncate" style={{ fontFamily: "Inter, sans-serif" }}>
+        <p className="flex items-center gap-1.5 text-sm font-medium text-white truncate" style={{ fontFamily: "Inter, sans-serif" }}>
+          <span
+            className="w-2 h-2 rounded-sm shrink-0"
+            style={{ background: transitionColor, border: "1px solid rgba(255,255,255,0.25)" }}
+            aria-hidden="true"
+          />
           {transition || "Mixed / Unclassified"}
+          {hotspot.is_policy_sensitive && (
+            <span
+              className="ml-1 shrink-0 px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wide"
+              style={{
+                background: "rgba(249,115,22,0.15)",
+                border: "1px solid rgba(249,115,22,0.35)",
+                color: "#fb923c",
+                fontFamily: "Inter, sans-serif",
+              }}
+              title="Land-cover conversion that may warrant additional investigation — not a determination of legal status"
+            >
+              POLICY-SENSITIVE
+            </span>
+          )}
         </p>
         <div className="flex items-center gap-3 mt-1 flex-wrap">
           {lat != null && lon != null && (
@@ -79,8 +106,10 @@ function HotspotRow({ hotspot, rank, delay, onSelect, isSelected }) {
  *   InteractiveMapViewer flies to it.
  * @param {object} [selectedHotspot] - currently focused hotspot, for the
  *   highlighted-row style.
+ * @param {object} [result] - full result object, used only to color-match
+ *   each hotspot's transition dot to the Transition Map (optional).
  */
-export default function ChangeHotspotsCard({ hotspots = [], onSelect, selectedHotspot }) {
+export default function ChangeHotspotsCard({ hotspots = [], onSelect, selectedHotspot, result = null }) {
   if (!hotspots.length) return null;
 
   return (
@@ -122,6 +151,7 @@ export default function ChangeHotspotsCard({ hotspots = [], onSelect, selectedHo
             delay={0.04 * i}
             onSelect={onSelect}
             isSelected={selectedHotspot === h || (selectedHotspot && selectedHotspot.lat === h.lat && selectedHotspot.lon === h.lon)}
+            result={result}
           />
         ))}
       </div>

@@ -80,9 +80,27 @@ CHANGES vs v4  (INFERENCE-SPEED OPTIMIZATION — zero workflow/output change):
  23. FASTER PNG ENCODING FOR MAP GENERATION (Chunk 17), configurable via
        PNG_OPTIMIZE (default: on, i.e. unchanged from v3).
 
+ 24. DETERMINISTIC, DATA-DRIVEN TRANSITION COLORING (frontend fix).
+       Replaced the old hard-coded TRANSITION_COLORS lookup table (which
+       only had entries for a handful of transitions and silently fell
+       back to flat gray "Other" for everything else — the exact bug
+       reported: map/legend/table disagreeing, and legend entries like
+       "→ Water" missing a source class) with a deterministic
+       golden-angle hue function keyed on the transition code
+       (from_class*10+to_class). ANY transition that actually occurs now
+       gets its own distinct, reproducible color — the SAME color every
+       time the same transition appears, on this map or any other. The
+       resulting `label -> hex` mapping is now also returned in the API
+       response as `transition_colors`, so the frontend legend and the
+       transition table read the exact same colors used to paint the
+       PNG, instead of re-deriving (and risking disagreeing with) them.
+       Nothing about transition DETECTION changed — only how already-
+       detected transitions are colored for display.
+
   Nothing in Chunks 11–17's actual math changed. Same transition codes,
   same 3×3 majority filter, same 0.7/0.3 confidence blend, same NDVI/NDBI
-  verification thresholds, same lat/lon + area formulas, same JSON keys.
+  verification thresholds, same lat/lon + area formulas, same JSON keys
+  (plus the new, additive `transition_colors` field).
 """
 
 from __future__ import annotations
@@ -92,6 +110,7 @@ import sys
 import io
 import json
 import base64
+import colorsys
 import logging
 import threading
 import concurrent.futures
@@ -178,21 +197,53 @@ CLASS_COLORS: dict[int, list[int]] = {
     8: [255, 255, 255],   # Snow & Ice
 }
 
-# ── Transition colour map  (from_class * 10 + to_class → RGB) ────────────────
-TRANSITION_COLORS: dict = {
-    16: [220,  50,  50],   # Trees  → Built   (red)
-    46: [255, 140,   0],   # Crops  → Built   (orange)
-     6: [160,   0, 200],   # Water  → Built   (purple)  key = 0*10+6
-    76: [200, 100,   0],   # Bare   → Built   (dark-orange)
-    56: [180,  60,   0],   # Shrub  → Built   (rust)
-    26: [255, 180,   0],   # Grass  → Built   (amber)
-    10: [  0, 120, 220],   # Trees  → Water   (blue)
-    40: [ 50, 150, 255],   # Crops  → Water   (light-blue)
-    60: [100, 180, 255],   # Built  → Water   (sky-blue)
-    14: [200, 210,   0],   # Trees  → Crops   (yellow-green)
-    64: [230, 200,   0],   # Built  → Crops   (golden)
-    "default": [160, 160, 160],
-}
+# ── Change 24: deterministic, data-driven transition colouring ──────────────
+# WHY THIS REPLACED THE OLD TRANSITION_COLORS LOOKUP TABLE:
+# The previous implementation was a hand-curated dict with entries for
+# only ~11 of the 72 possible from→to class pairs; anything not in the
+# table silently rendered flat gray ("Other"), which is exactly the bug
+# reported — the legend shown to the user (hard-coded in the React
+# components) and the colors actually painted onto the transitionMap PNG
+# could disagree, and genuine transitions like "Crops → Water" or
+# "Shrub & Scrub → Trees" had no distinct color at all.
+#
+# _color_for_transition_code() instead derives a color purely from the
+# transition code itself (from_class*10 + to_class) using golden-angle
+# hue stepping (137.508° — the same trick used for well-separated
+# categorical palettes), so:
+#   - EVERY possible transition gets its own distinct, reproducible color
+#     — no lookup table to fall out of sync with what actually occurs.
+#   - The SAME transition always gets the SAME color, on this analysis or
+#     any other, in the legend, the map, and the table.
+# The resulting per-transition color map is exposed to the frontend as
+# `transition_colors` in the API response, so nothing needs to be
+# re-derived (and risk disagreeing) client-side.
+def _color_for_transition_code(code: int) -> list[int]:
+    hue = (code * 137.508) % 360.0
+    r, g, b = colorsys.hls_to_rgb(hue / 360.0, 0.5, 0.65)
+    return [int(round(r * 255)), int(round(g * 255)), int(round(b * 255))]
+
+
+def _rgb_to_hex(rgb: list[int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*[max(0, min(255, int(c))) for c in rgb])
+
+
+def _transition_color_map(transition_stats: list[dict]) -> dict[str, str]:
+    """
+    Builds { "From Class → To Class": "#rrggbb" } from the transitions
+    that ACTUALLY occurred in this result (transition_stats — already
+    computed by _transition_stats()). Never hard-coded, never missing a
+    from/to pair, always keyed on the exact label string the frontend
+    already displays (TransitionTable.jsx / ChangeHotspotsCard.jsx /
+    TransitionFilter.jsx all read `label`/`transition` fields that match
+    this format exactly).
+    """
+    colors: dict[str, str] = {}
+    for t in transition_stats:
+        code = t["from_class"] * 10 + t["to_class"]
+        colors[t["label"]] = _rgb_to_hex(_color_for_transition_code(code))
+    return colors
+
 
 # ── Dominant-change-type rules (to_class → label) ────────────────────────────
 _CHANGE_TYPE_RULES = [
@@ -205,6 +256,45 @@ _CHANGE_TYPE_RULES = [
     (2, 0.10, "Grassland Conversion"),
     (3, 0.10, "Flooded Vegetation Change"),
 ]
+
+# ── Change 26 — Policy-sensitive transitions (Hotspots feature) ──────────────
+# WHAT THIS IS: a purely RULE-BASED categorization of transitions the model
+# already produces — it is NOT a new classifier, does not touch confidence,
+# and does not run any additional inference. A transition is flagged here
+# if-and-only-if its (from_class_name, to_class_name) pair is in this set;
+# nothing about confidence, area, or location affects the flag (Section 19
+# — this must stay deterministic and independent of confidence).
+#
+# TERMINOLOGY: deliberately "policy-sensitive", never "illegal" — the ML
+# pipeline has no way to know the legal/zoning/permit status of any given
+# parcel. See POLICY_SENSITIVE_TOOLTIP-equivalent copy on the frontend
+# (utils/hotspotFilters.js) for the exact user-facing disclaimer text.
+#
+# Centralized here (single source of truth) rather than scattered as
+# string literals across historyController.js / the frontend / exports.
+# Uses the project's real class names — verbatim entries from DW_CLASSES.
+POLICY_SENSITIVE_TRANSITIONS: set[tuple[str, str]] = {
+    ("Trees", "Built Area"),
+    ("Crops", "Built Area"),
+    ("Water", "Built Area"),
+    ("Flooded Vegetation", "Built Area"),
+}
+
+
+def _is_policy_sensitive(from_name: str, to_name: str) -> bool:
+    """Deterministic, confidence-independent membership test — see
+    POLICY_SENSITIVE_TRANSITIONS above. Section 19: never derive this from
+    confidence or any other per-pixel/per-hotspot statistic."""
+    return (from_name, to_name) in POLICY_SENSITIVE_TRANSITIONS
+
+
+# Section 5/18 safety valve — NOT a business "top 10" cap (Section 1
+# explicitly forbids truncating hotspot records to 10 in the stored
+# result). This only guards against a pathological scene producing an
+# unreasonably large number of tiny connected components blowing past
+# Express's JSON body-size limit (app.js: 15mb) when the result is saved
+# to history. Defaults high enough that normal scenes never hit it.
+_MAX_HOTSPOT_RECORDS = int(os.environ.get("MAX_HOTSPOT_RECORDS", "2000"))
 
 # ── Change 11: NDVI/NDBI verification thresholds ─────────────────────────────
 # A pixel's |NDVI delta| or |NDBI delta| at or above this is considered
@@ -637,6 +727,16 @@ class GeoTemporalPredictor:
         transition_map   = self._transition_map(cls_before, cls_after, raw_mask)
         transition_stats = self._transition_stats(cls_before, cls_after, raw_mask)
 
+        # ── Change 24: deterministic transition colors — computed ONCE here,
+        # from the actual transitions detected above, and reused for BOTH
+        # the transitionMap PNG (_make_maps, below) and the API response
+        # (`transition_colors`), so the map/legend/table can never disagree.
+        transition_color_by_code: dict[int, list[int]] = {
+            t["from_class"] * 10 + t["to_class"]: _color_for_transition_code(t["from_class"] * 10 + t["to_class"])
+            for t in transition_stats
+        }
+        transition_colors_hex = _transition_color_map(transition_stats)
+
         # ── Chunk 12: Spatial refinement ──────────────────────────────────────
         _emit(5)  # Spatial Refinement (3x3)
         refined_mask = self._spatial_refine(raw_mask)
@@ -697,6 +797,21 @@ class GeoTemporalPredictor:
         # ── Chunk 15: Lat / Lon ───────────────────────────────────────────────
         lat, lon = self._center_latlon(transform, H, W, crs)
 
+        # ── Change 25 / Section 23: REAL raster bounds for GIS exports ────────
+        # Computed once here from the actual source-raster transform+CRS
+        # (see _raster_bounds_wgs84), NOT from center_lat/center_lon +
+        # pixel-count. export_api.py's GeoTIFF export now uses this instead
+        # of re-deriving an approximated box — the on-screen map viewer may
+        # still use the lighter centroid approximation for visualization
+        # only, per the spec ("frontend approximations may be used only for
+        # visualization if necessary").
+        raster_bounds = self._raster_bounds_wgs84(transform, crs, H, W)
+        raster_crs_epsg = None
+        try:
+            raster_crs_epsg = crs.to_epsg() if crs else None
+        except Exception:
+            raster_crs_epsg = None
+
         # ── Change Hotspots: connected-component analysis ──────────────────────
         # Additive feature — identifies the top 10 distinct changed regions
         # (connected components of the refined change mask) ranked by area,
@@ -704,6 +819,7 @@ class GeoTemporalPredictor:
         # transition. Does not alter any existing field or computation.
         change_hotspots = self._detect_change_hotspots(
             refined_mask, transition_map, conf_map, transform, crs, H, W,
+            changed_px,
         )
 
         # ── Chunk 16: Area ────────────────────────────────────────────────────
@@ -726,6 +842,7 @@ class GeoTemporalPredictor:
             year_start, year_end,
             cls_before, cls_after,
             refined_mask, transition_map, conf_map, H, W,
+            transition_color_by_code,
         )
 
         _emit(10)  # Preparing Report (assembling the JSON payload below)
@@ -768,10 +885,21 @@ class GeoTemporalPredictor:
             # ── location ─────────────────────────────────────────────────────
             "center_lat":            round(lat, 6) if lat is not None else None,
             "center_lon":            round(lon, 6) if lon is not None else None,
+            # ── Change 25 / Section 23: real source-raster geospatial bounds
+            # (EPSG:4326), for GIS exports (GeoTIFF) — NOT an approximation.
+            # None only if the georeferencing read genuinely failed, in
+            # which case export_api.py falls back to the old approximation.
+            "raster_bounds":         raster_bounds,
+            "raster_crs_epsg":       raster_crs_epsg,
             # ── XAI ──────────────────────────────────────────────────────────
             "explanations":          explanations,
             # ── transitions ──────────────────────────────────────────────────
             "transition_stats":      transition_stats[:10],
+            # ── Change 24: single source of truth for transition color —
+            # "From → To" label -> "#rrggbb", exactly matching what's
+            # painted on maps.transitionMap. Frontend legend/table/filter
+            # should read colors from here instead of hard-coding any.
+            "transition_colors":     transition_colors_hex,
             # ── class distributions ──────────────────────────────────────────
             "class_distribution_before": dist_before,
             "class_distribution_after":  dist_after,
@@ -908,13 +1036,19 @@ class GeoTemporalPredictor:
             fc, tc = int(code) // 10, int(code) % 10
             if fc == tc:
                 continue
+            from_name = DW_CLASSES.get(fc, f"Class {fc}")
+            to_name   = DW_CLASSES.get(tc, f"Class {tc}")
             out.append({
                 "from_class":  fc,
                 "to_class":    tc,
-                "from_name":   DW_CLASSES.get(fc, f"Class {fc}"),
-                "to_name":     DW_CLASSES.get(tc, f"Class {tc}"),
+                "from_name":   from_name,
+                "to_name":     to_name,
                 "pixel_count": int(cnt),
-                "label":       f"{DW_CLASSES.get(fc,'?')} → {DW_CLASSES.get(tc,'?')}",
+                "label":       f"{from_name} → {to_name}",
+                # Change 26 — same rule-based flag used on hotspot records,
+                # exposed here too so any consumer of transition_stats
+                # (e.g. TransitionTable.jsx) can rely on the same field.
+                "is_policy_sensitive": _is_policy_sensitive(from_name, to_name),
             })
         out.sort(key=lambda x: x["pixel_count"], reverse=True)
         return out
@@ -941,14 +1075,15 @@ class GeoTemporalPredictor:
         crs,
         H: int,
         W: int,
-        top_n: int = 10,
+        changed_px: int,
         min_pixels: int = 4,
     ) -> list[dict]:
         """
-        Identifies the top N distinct changed regions via connected-component
+        Identifies ALL distinct changed regions via connected-component
         analysis (8-connectivity) on the refined change mask. Each component
         becomes one "hotspot" with its own centroid lat/lon, area, mean
-        confidence, and dominant from->to transition.
+        confidence, dominant from->to transition, its share of the total
+        changed area, and a rule-based policy-sensitive flag.
 
         Components whose pixels show no genuine class-to-class transition
         (i.e. before_class == after_class for every pixel inside them, such
@@ -959,8 +1094,17 @@ class GeoTemporalPredictor:
         and conf_map already computed elsewhere in the pipeline and does not
         alter any existing prediction, training, or model logic.
 
-        Returns a list sorted by area (pixel_count) descending, capped at
-        `top_n`. Components smaller than `min_pixels` are dropped as noise.
+        CHANGE 26 (Hotspots feature): this NO LONGER truncates to a fixed
+        "top N" — the full, stored analysis result must retain every
+        hotspot record so the frontend can offer "Top 10 Overall" /
+        "Policy-Sensitive" / "All Transitions" / per-transition views as
+        different CLIENT-SIDE slices of the SAME stored data, with zero
+        re-inference. The list returned here is sorted by area (pixel
+        count) descending; "Top 10" is purely a frontend display default
+        applied on top of this full list. `_MAX_HOTSPOT_RECORDS` (module
+        level) is a technical safety cap only — see its docstring — not a
+        business rule. Components smaller than `min_pixels` are still
+        dropped as noise (unchanged from before).
         """
         if mask.sum() == 0:
             return []
@@ -1029,10 +1173,78 @@ class GeoTemporalPredictor:
                 "transition":  transition_label,
                 "from_class":  from_name,
                 "to_class":    to_name,
+                # Change 26 — added fields (Section 12 of the hotspots spec).
+                # Existing field names (lat/lon/area_ha/confidence/transition/
+                # from_class/to_class) are UNCHANGED — nothing renamed, so
+                # every existing consumer (ChangeHotspotsCard.jsx,
+                # InteractiveMapViewer.jsx markers, DownloadPanel.jsx GeoJSON
+                # export, export_api.py shapefile export) keeps working as-is.
+                "percentage": round(100.0 * pixel_count / changed_px, 2) if changed_px > 0 else 0.0,
+                "is_policy_sensitive": _is_policy_sensitive(from_name, to_name),
             })
 
         hotspots.sort(key=lambda h: h["area_ha"], reverse=True)
-        return hotspots[:top_n]
+
+        # Technical safety valve only (see _MAX_HOTSPOT_RECORDS docstring) —
+        # NOT a "top 10" business rule. Logged loudly if it ever actually
+        # triggers, since that would indicate an unusually noisy scene.
+        if len(hotspots) > _MAX_HOTSPOT_RECORDS:
+            logger.warning(
+                "Hotspot count (%d) exceeds MAX_HOTSPOT_RECORDS (%d) — "
+                "capping stored records as a size safety valve, NOT a "
+                "business top-N rule. Consider raising MAX_HOTSPOT_RECORDS "
+                "if this scene's full hotspot detail is needed.",
+                len(hotspots), _MAX_HOTSPOT_RECORDS,
+            )
+            hotspots = hotspots[:_MAX_HOTSPOT_RECORDS]
+
+        return hotspots
+
+    def _raster_bounds_wgs84(self, transform, crs, H: int, W: int) -> dict | None:
+        """
+        Change 25 / Section 23 fix — REAL geospatial bounds for GIS exports,
+        computed from the source raster's own affine transform + CRS,
+        instead of the center-lat/lon + pixel-count APPROXIMATION used
+        purely for on-screen map visualization (see geoBounds.js's honesty
+        note, and export_api.py's old `_approximate_bounds`).
+
+        Reprojects the raster's four true corner pixels — (0,0), (0,W),
+        (H,0), (H,W) — through the actual transform and CRS to EPSG:4326,
+        then returns their axis-aligned bounding box. This is what
+        export_api.py now uses to georeference the exported GeoTIFF, so the
+        exported file lines up with the source Sentinel-2 scene's real
+        geometry rather than a simplified circle-around-the-centroid guess.
+
+        Returns None (not raised) on any failure — callers already fall
+        back to the old approximation, so a bounds failure here degrades
+        gracefully instead of breaking the whole analysis.
+        """
+        try:
+            from pyproj import Transformer
+            corners_px = [(0, 0), (0, W), (H, 0), (H, W)]
+            xs, ys = [], []
+            for row, col in corners_px:
+                x, y = rio_xy(transform, row, col)
+                xs.append(x)
+                ys.append(y)
+            if crs and crs.to_epsg() != 4326:
+                t = Transformer.from_crs(crs.to_epsg(), 4326, always_xy=True)
+                lons, lats = [], []
+                for x, y in zip(xs, ys):
+                    lon, lat = t.transform(x, y)
+                    lons.append(lon)
+                    lats.append(lat)
+            else:
+                lons, lats = xs, ys
+            return {
+                "west":  round(min(lons), 6),
+                "east":  round(max(lons), 6),
+                "south": round(min(lats), 6),
+                "north": round(max(lats), 6),
+            }
+        except Exception as exc:
+            logger.warning("raster bounds computation failed: %s", exc)
+            return None
 
     def _pixel_to_latlon(self, transform, row: float, col: float, crs):
         """Convert a (row, col) pixel coordinate to lat/lon using the same
@@ -1422,8 +1634,10 @@ class GeoTemporalPredictor:
 
     # ── Chunk 17 / Change 9: Coloured confidence map ──────────────────────────
 
-    def _make_maps(self, y0, y1, cls_b, cls_a, mask, tm, conf, H, W) -> dict:
+    def _make_maps(self, y0, y1, cls_b, cls_a, mask, tm, conf, H, W,
+                    transition_color_by_code: dict[int, list[int]] | None = None) -> dict:
         S = self.MAP_SIZE   # (512, 512)
+        transition_color_by_code = transition_color_by_code or {}
 
         # before / after – try real DW colour TIF, fall back to class-colour map
         before_b64 = (self._color_tif(y0, S) or
@@ -1438,14 +1652,17 @@ class GeoTemporalPredictor:
         chg = chg.astype(np.uint8)
         change_b64 = _np_to_b64(self._resize_rgb(chg, S))
 
-        # transition map
+        # transition map — Change 24: colored deterministically per transition
+        # code (see _color_for_transition_code), using the SAME code->color
+        # mapping already computed once in predict_year_pair and handed to
+        # this method, so the PNG and the `transition_colors` sent to the
+        # frontend are guaranteed to be pixel-for-pixel consistent.
         tr_rgb = np.full((H, W, 3), 40, np.uint8)
         for code in np.unique(tm[mask == 1]):
             fc, tc = int(code) // 10, int(code) % 10
             if fc == tc:
                 continue
-            key   = fc * 10 + tc
-            color = TRANSITION_COLORS.get(key, TRANSITION_COLORS["default"])
+            color = transition_color_by_code.get(int(code)) or _color_for_transition_code(int(code))
             tr_rgb[(mask == 1) & (tm == code)] = color
         trans_b64 = _np_to_b64(self._resize_rgb(tr_rgb, S))
 

@@ -16,14 +16,30 @@ generated client-side in DownloadPanel.jsx directly from the same
 `result` object already sitting in the browser, so there's no reason to
 round-trip them through a network call.
 
-GEOREFERENCING NOTE (same honesty caveat as InteractiveMapViewer.jsx /
-geoBounds.js on the frontend): `result` only carries `center_lat`,
-`center_lon`, and `image_size` {height,width} — not the raster's actual
-corner coordinates/CRS transform. Bounds here are approximated the exact
-same way the frontend does it (simple north-up box around the centroid,
-10m/pixel). Good enough to open in QGIS/ArcGIS at the right location and
-scale; not survey-grade. If you want exact georeferencing, return the
-real rasterio `transform`/`crs` from predict.py's _load_year() instead.
+GEOREFERENCING (Change 25 / Section 23 fix):
+Earlier versions of this file approximated GeoTIFF bounds from
+`center_lat`/`center_lon` + `image_size` (a simple north-up box around
+the scene centroid, assuming 10m/pixel) — the exact same lightweight
+approximation InteractiveMapViewer.jsx's geoBounds.js uses purely for
+on-screen visualization. That's fine for a Leaflet overlay, but it is
+NOT survey-grade, and Section 23 of the spec explicitly requires GIS
+EXPORTS to use the source raster's real transform/CRS instead.
+
+predict.py now computes `result["raster_bounds"]` once per analysis —
+the TRUE west/south/east/north bounds (EPSG:4326) derived by reprojecting
+the source Sentinel-2 raster's actual four corner pixels through its real
+affine transform + CRS (see GeoTemporalPredictor._raster_bounds_wgs84).
+export_geotiff() below now uses THAT for georeferencing whenever it's
+present, and only falls back to the old centroid approximation for older
+cached History entries saved before this field existed (so nothing
+already stored breaks) — with an explicit tag on the exported file
+recording which method was used, so nobody mistakes an approximated
+export for a survey-grade one.
+
+Shapefile export was already correct: each point comes from
+change_hotspots[].lat/lon, which predict.py always derives from the real
+per-pixel transform (see GeoTemporalPredictor._pixel_to_latlon), not an
+approximation — no change needed there.
 """
 
 from __future__ import annotations
@@ -50,8 +66,14 @@ PIXEL_SIZE_M = 10  # Sentinel-2 10m/pixel — matches predict.py's area math
 
 
 def _approximate_bounds(center_lat: float, center_lon: float, image_size: dict):
-    """Mirrors frontend/utils/geoBounds.js exactly, so the exported file
-    lines up with what the user already sees in the interactive viewer."""
+    """
+    FALLBACK ONLY (Change 25) — mirrors frontend/utils/geoBounds.js's
+    lightweight centroid approximation exactly. Used ONLY when a result
+    has no `raster_bounds` (i.e. it was saved by an older backend version,
+    before real per-analysis georeferencing was computed). New analyses
+    always carry real `raster_bounds` and never hit this path — see
+    export_geotiff() below.
+    """
     height = image_size.get("height", 512)
     width = image_size.get("width", 512)
     half_h_m = (height / 2) * PIXEL_SIZE_M
@@ -63,6 +85,37 @@ def _approximate_bounds(center_lat: float, center_lon: float, image_size: dict):
     west, east = center_lon - lon_delta, center_lon + lon_delta
     south, north = center_lat - lat_delta, center_lat + lat_delta
     return west, south, east, north
+
+
+def _resolve_export_bounds(result: dict):
+    """
+    Change 25 / Section 23 — picks the bounds to georeference a GeoTIFF
+    export with, preferring the REAL source-raster bounds predict.py
+    computes (`result["raster_bounds"]`) over the old centroid
+    approximation. Returns (west, south, east, north, source_label).
+
+    source_label is written into the exported GeoTIFF's tags so it's
+    always transparent whether a given file is survey-accurate or an
+    older approximated export.
+    """
+    raster_bounds = result.get("raster_bounds")
+    if raster_bounds and all(
+        raster_bounds.get(k) is not None for k in ("west", "south", "east", "north")
+    ):
+        return (
+            raster_bounds["west"], raster_bounds["south"],
+            raster_bounds["east"], raster_bounds["north"],
+            "source_raster_transform",
+        )
+
+    # Fallback for analyses saved before raster_bounds existed.
+    center_lat = result.get("center_lat")
+    center_lon = result.get("center_lon")
+    image_size = result.get("image_size") or {}
+    if center_lat is None or center_lon is None:
+        return None
+    west, south, east, north = _approximate_bounds(center_lat, center_lon, image_size)
+    return west, south, east, north, "approximated_centroid"
 
 
 def _decode_png_layer(result: dict, layer: str) -> np.ndarray:
@@ -85,6 +138,10 @@ def export_geotiff():
     Body: { "result": <predict.py result object>, "layer": "changeMap" }
     layer options: beforeMap | afterMap | changeMap | transitionMap | confidenceMap
     Returns: image/tiff attachment, georeferenced in EPSG:4326.
+
+    Change 25: uses result["raster_bounds"] (real source-raster geometry)
+    when present; falls back to the old centroid approximation only for
+    pre-existing cached results that predate this field.
     """
     try:
         import rasterio
@@ -97,16 +154,17 @@ def export_geotiff():
         if not result:
             return jsonify({"success": False, "error": "Missing 'result' in request body."}), 400
 
-        center_lat = result.get("center_lat")
-        center_lon = result.get("center_lon")
-        image_size = result.get("image_size") or {}
-        if center_lat is None or center_lon is None:
-            return jsonify({"success": False, "error": "result.center_lat/center_lon required for georeferencing."}), 400
+        bounds_resolved = _resolve_export_bounds(result)
+        if bounds_resolved is None:
+            return jsonify({
+                "success": False,
+                "error": "result has neither raster_bounds nor center_lat/center_lon required for georeferencing.",
+            }), 400
+        west, south, east, north, bounds_source = bounds_resolved
 
         rgb = _decode_png_layer(result, layer)  # (H, W, 3)
         h, w = rgb.shape[0], rgb.shape[1]
 
-        west, south, east, north = _approximate_bounds(center_lat, center_lon, image_size)
         transform = from_bounds(west, south, east, north, w, h)
 
         memfile = MemoryFile()
@@ -123,7 +181,14 @@ def export_geotiff():
                 layer=layer,
                 year_start=str(result.get("year_start", "")),
                 year_end=str(result.get("year_end", "")),
-                note="Bounds approximated from scene centroid + pixel count (10m/px) — not survey-grade.",
+                bounds_source=bounds_source,
+                note=(
+                    "Bounds derived from the source raster's real transform/CRS."
+                    if bounds_source == "source_raster_transform"
+                    else "Bounds approximated from scene centroid + pixel count (10m/px) — "
+                         "this result predates real-bounds georeferencing; re-run the analysis "
+                         "for a survey-accurate export."
+                ),
             )
 
         memfile.seek(0)
@@ -152,6 +217,11 @@ def export_shapefile():
     Returns: application/zip containing hotspots.shp/.shx/.dbf/.prj —
     one point feature per entry in result.change_hotspots, with
     transition/area_ha/confidence/from_class/to_class as attributes.
+
+    Already geospatially correct — each point comes directly from
+    change_hotspots[].lat/lon, which predict.py derives per-hotspot from
+    the REAL raster transform (GeoTemporalPredictor._pixel_to_latlon), not
+    an approximation. No change needed for Section 23 here.
     """
     try:
         import shapefile  # pyshp
