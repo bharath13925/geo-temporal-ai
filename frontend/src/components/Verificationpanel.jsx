@@ -149,3 +149,4 @@ export default function VerificationPanel({ verification }) {
     </motion.div>
   );
 }
+
