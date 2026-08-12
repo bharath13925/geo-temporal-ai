@@ -4,24 +4,22 @@
  * Simple, always-visible legend mapping Dynamic World class colors to
  * names — many reviewers won't know what each map color represents
  * without this.
+ *
+ * FIX (Section K — centralized land-cover color mapping, kept separate
+ * from transition colors): colors now come from utils/landCoverColors.js,
+ * which itself prefers the backend-authoritative `result.class_colors`/
+ * `result.class_names` when a `result` is available, falling back to a
+ * static mirror otherwise (e.g. this component is also shown on the
+ * "Analyze" tab before any analysis has run, with no result yet).
  */
 
 import { motion } from "framer-motion";
 import { Palette } from "lucide-react";
+import { getLandCoverClasses } from "../utils/landCoverColors";
 
-const CLASSES = [
-  { name: "Water",              color: "#0061FF" },
-  { name: "Trees",               color: "#00A800" },
-  { name: "Grass",                color: "#7AB600" },
-  { name: "Flooded Vegetation",   color: "#4E7A00" },
-  { name: "Crops",                 color: "#FFD800" },
-  { name: "Shrub & Scrub",          color: "#946724" },
-  { name: "Built Area",              color: "#FF5050" },
-  { name: "Bare Ground",              color: "#C8B48C" },
-  { name: "Snow & Ice",                color: "#FFFFFF" },
-];
+export default function ClassLegend({ compact = false, result = null }) {
+  const classes = getLandCoverClasses(result);
 
-export default function ClassLegend({ compact = false }) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
@@ -59,7 +57,7 @@ export default function ClassLegend({ compact = false }) {
       )}
 
       <div className={`flex flex-wrap gap-2 ${compact ? "" : ""}`}>
-        {CLASSES.map((c, i) => (
+        {classes.map((c, i) => (
           <motion.div
             key={c.name}
             initial={{ opacity: 0, scale: 0.9 }}

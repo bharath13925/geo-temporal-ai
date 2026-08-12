@@ -43,8 +43,8 @@ import DownloadPanel from "../components/DownloadPanel";
 import ResolutionDisclaimer from "../components/ResolutionDisclaimer";
 import { Map as MapIcon, GitCompareArrows } from "lucide-react";
 import {
-  HOTSPOT_TYPE, RANKING_MODE, DEFAULT_PAGE_SIZE,
-  getVisibleHotspots, getHotspotEmptyStateMessage, filterHotspotsByType,
+  HOTSPOT_MODE, DEFAULT_PAGE_SIZE, TRANSITION_ALL,
+  getFilteredHotspots, sliceForDisplay, getHotspotEmptyStateMessage, filterByModeAndTransition,
 } from "../utils/hotspotFilters";
 
 export default function AnalysisDetails() {
@@ -63,8 +63,8 @@ export default function AnalysisDetails() {
   // Change Hotspots feature state — independent of transitionFilter above
   // (which only drives the Transition Table). Resets with everything else
   // whenever a different saved history entry is loaded.
-  const [hotspotType, setHotspotType] = useState(HOTSPOT_TYPE.TOP10);
-  const [hotspotRanking, setHotspotRanking] = useState(RANKING_MODE.TOP10);
+  const [hotspotMode, setHotspotMode] = useState(HOTSPOT_MODE.TOP10);
+  const [hotspotTransition, setHotspotTransition] = useState(TRANSITION_ALL);
   const [hotspotVisibleCount, setHotspotVisibleCount] = useState(DEFAULT_PAGE_SIZE);
 
   useEffect(() => {
@@ -72,8 +72,8 @@ export default function AnalysisDetails() {
     setConfidenceTier("all");
     setTransitionFilter("all");
     setMapView("interactive");
-    setHotspotType(HOTSPOT_TYPE.TOP10);
-    setHotspotRanking(RANKING_MODE.TOP10);
+    setHotspotMode(HOTSPOT_MODE.TOP10);
+    setHotspotTransition(TRANSITION_ALL);
     setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
   }, [id]);
 
@@ -96,6 +96,12 @@ export default function AnalysisDetails() {
   }, [id]);
 
   const result = entry?.result; // full predict.py payload, if it was stored
+
+  // Section R — same shared filtered set for both the list and the map's
+  // markers (see Dashboard.jsx for the identical pattern/rationale).
+  const filteredHotspots = result
+    ? getFilteredHotspots({ hotspots: result.change_hotspots || [], hotspotMode, hotspotTransition, confidenceTier })
+    : [];
 
   return (
     <div className="min-h-screen relative" style={{ background: "#050505" }}>
@@ -212,7 +218,12 @@ export default function AnalysisDetails() {
                   </div>
 
                   {mapView === "interactive" && (
-                    <InteractiveMapViewer result={result} focusHotspot={focusHotspot} />
+                    <InteractiveMapViewer
+                      result={result}
+                      focusHotspot={focusHotspot}
+                      hotspots={filteredHotspots}
+                      onSelectHotspot={setFocusHotspot}
+                    />
                   )}
                   {mapView === "swipe" && (
                     <SwipeCompareMap result={result} />
@@ -223,7 +234,7 @@ export default function AnalysisDetails() {
                       {mapView === "classic" && (
                         <MapViewer maps={result.maps} yearStart={result.year_start} yearEnd={result.year_end} result={result} />
                       )}
-                      <ClassLegend compact />
+                      <ClassLegend compact result={result} />
                     </div>
                     <div className="flex flex-col gap-6">
                       {/* Prompt 8 — transition filter, applied to the table below */}
@@ -247,21 +258,16 @@ export default function AnalysisDetails() {
                     </div>
                   </div>
 
-                  {/* Change Hotspots — same Hotspot Type / Ranking / Confidence
-                      pipeline as Dashboard.jsx's live results tab, applied here
-                      to the saved history entry's stored result (no re-inference,
-                      no re-fetch — pure client-side filtering of `result`). */}
+                  {/* Change Hotspots — same Hotspot Type / Transition /
+                      Confidence pipeline as Dashboard.jsx's live results
+                      tab, applied here to the saved history entry's
+                      stored result (no re-inference, no re-fetch — pure
+                      client-side filtering of `result`). */}
                   {result.change_hotspots?.length > 0 && (() => {
-                    const { items, total, hasMore } = getVisibleHotspots({
-                      hotspots: result.change_hotspots,
-                      hotspotType,
-                      confidenceTier,
-                      rankingMode: hotspotRanking,
-                      visibleCount: hotspotVisibleCount,
-                    });
-                    const typeFiltered = filterHotspotsByType(result.change_hotspots, hotspotType);
+                    const { items, total, hasMore } = sliceForDisplay(filteredHotspots, hotspotMode, hotspotVisibleCount);
+                    const modeAndTransitionFiltered = filterByModeAndTransition(result.change_hotspots, hotspotMode, hotspotTransition);
                     const confidenceCounts = Object.keys(CONFIDENCE_TIERS).reduce((acc, tier) => {
-                      acc[tier] = filterHotspotsByConfidence(typeFiltered, tier).length;
+                      acc[tier] = filterHotspotsByConfidence(modeAndTransitionFiltered, tier).length;
                       return acc;
                     }, {});
                     return (
@@ -269,15 +275,15 @@ export default function AnalysisDetails() {
                         <div className="flex items-center justify-between flex-wrap gap-3">
                           <HotspotControls
                             hotspots={result.change_hotspots}
-                            hotspotType={hotspotType}
-                            onHotspotTypeChange={(v) => {
-                              setHotspotType(v);
-                              setHotspotRanking(RANKING_MODE.TOP10);
+                            result={result}
+                            hotspotMode={hotspotMode}
+                            onHotspotModeChange={(v) => {
+                              setHotspotMode(v);
                               setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
                             }}
-                            rankingMode={hotspotRanking}
-                            onRankingChange={(v) => {
-                              setHotspotRanking(v);
+                            hotspotTransition={hotspotTransition}
+                            onHotspotTransitionChange={(v) => {
+                              setHotspotTransition(v);
                               setHotspotVisibleCount(DEFAULT_PAGE_SIZE);
                             }}
                           />
@@ -303,7 +309,7 @@ export default function AnalysisDetails() {
                           </>
                         ) : (
                           <p className="text-sm text-[#666] text-center py-6" style={{ fontFamily: "Inter, sans-serif" }}>
-                            {getHotspotEmptyStateMessage(hotspotType, confidenceTier)}
+                            {getHotspotEmptyStateMessage(hotspotMode, hotspotTransition, confidenceTier)}
                           </p>
                         )}
                       </div>

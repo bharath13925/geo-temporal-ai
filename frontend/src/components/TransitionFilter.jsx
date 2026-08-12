@@ -1,27 +1,33 @@
 /**
  * TransitionFilter.jsx
  * =======================
- * Prompt 8 — Transition filter (e.g. "Trees → Built Area"), purely
- * client-side, no re-inference. Options are built dynamically from
- * whatever transitions this specific result actually contains — nothing
- * hardcoded, so it never shows a transition that didn't happen.
+ * Filters the Semantic Land-Use Transitions table (Section D/E). Options
+ * are built dynamically from whatever transitions this specific result
+ * actually contains — never a hard-coded list, so it can never show a
+ * transition that didn't happen or omit one that did.
  *
- * SAME SCOPE NOTE as ConfidenceFilter.jsx: this genuinely filters the
- * Transition Table and the Change Hotspots list/stats (both are
- * per-region/per-row data your API already returns). It can't re-render
- * the transitionMap PNG to show only one transition's pixels, since that
- * raster arrives pre-colored with no per-pixel class labels attached —
- * that would need predict.py to return the raw transition_map array (or
- * per-transition mask layers) instead of a flattened PNG.
+ * FIX (Section C — "MAIN PROBLEM 1"): this used to render a native
+ * <select>, which on many browsers/OSes pops up as a large, unstyled,
+ * white box that clashes with the dark UI. Replaced with the shared
+ * dark-themed, keyboard-accessible Dropdown component
+ * (components/ui/Dropdown.jsx) — same filtering behavior, same exported
+ * helper functions, only the control itself changed.
  *
- * FIX: the currently-selected transition now shows a small color chip
- * matching its exact color on the Transition Map/legend/table (same
- * getTransitionColor() used everywhere else), and clearing the filter
- * removes the chip — a lightweight visual tie-back without needing a
- * custom-styled <select> (native selects can't style individual option
- * swatches cross-browser).
+ * FIX (Section F/U — color consistency): each option now shows a color
+ * swatch matching that transition's color on the Transition Map/legend/
+ * table (getTransitionColor) — so the dropdown itself communicates
+ * transition identity via the same shared color everywhere else does.
+ *
+ * SAME SCOPE NOTE as before: this genuinely filters the Transition Table
+ * (a real, per-region/per-row dataset). It cannot re-render the
+ * transitionMap PNG to show only one transition's pixels, since that
+ * raster arrives pre-colored with no per-pixel class labels attached to
+ * it client-side — that would need predict.py to return the raw
+ * transition_map array (a full H×W integer grid), which isn't practical
+ * to ship over JSON and isn't part of this change.
  */
 
+import Dropdown from "./ui/Dropdown";
 import { ArrowRightLeft } from "lucide-react";
 import { getTransitionColor } from "../utils/transitionColors";
 
@@ -43,37 +49,24 @@ export function filterByTransition(items = [], selectedLabel) {
 }
 
 export default function TransitionFilter({ transitionStats = [], value, onChange, result = null }) {
-  const options = getUniqueTransitions(transitionStats);
-  if (!options.length) return null;
+  const uniqueTransitions = getUniqueTransitions(transitionStats);
+  if (!uniqueTransitions.length) return null;
 
-  const activeOption = value !== "all" ? options.find((o) => o.label === value) : null;
-  const activeColor = activeOption
-    ? getTransitionColor(result, activeOption.label, activeOption.from_name, activeOption.to_name)
-    : null;
+  const options = [
+    { value: "all", label: "All Transitions" },
+    ...uniqueTransitions.map((t) => ({
+      value: t.label,
+      label: t.label,
+      color: getTransitionColor(result, t.label, t.from_name, t.to_name),
+    })),
+  ];
 
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <span className="flex items-center gap-1.5 text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
         <ArrowRightLeft size={12} /> Transition:
       </span>
-      {activeColor && (
-        <span
-          className="w-2.5 h-2.5 rounded-sm shrink-0"
-          style={{ background: activeColor, border: "1px solid rgba(255,255,255,0.25)" }}
-          aria-hidden="true"
-        />
-      )}
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="text-xs rounded-lg px-3 py-1.5 text-white cursor-pointer focus:outline-none max-w-[220px]"
-        style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
-      >
-        <option value="all">All Transitions</option>
-        {options.map((t) => (
-          <option key={t.label} value={t.label}>{t.label}</option>
-        ))}
-      </select>
+      <Dropdown value={value} onChange={onChange} options={options} ariaLabel="Transition filter" />
       {value !== "all" && (
         <button
           onClick={() => onChange("all")}

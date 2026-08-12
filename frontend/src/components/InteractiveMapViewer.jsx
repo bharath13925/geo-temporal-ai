@@ -1,30 +1,35 @@
 /**
  * InteractiveMapViewer.jsx
  * ============================
- * Prompt 4 — Interactive GIS viewer (React Leaflet) replacing the static
- * <img> tabs in the old MapViewer.jsx. Zoom, pan, fullscreen, live mouse
- * coordinates, layer switch, opacity slider, legend.
+ * Interactive GIS viewer (React Leaflet). Zoom, pan, fullscreen, live
+ * mouse coordinates, layer switch, opacity slider, legend, hotspot
+ * markers with pan-to-hotspot on row click.
  *
- * Prompt 5 — Hotspot navigation. Pass `focusHotspot` (one entry from
- * result.change_hotspots) and this component flies the map to it, drops
- * a highlighted marker, and opens a popup with transition/confidence/area.
- * ChangeHotspotsCard.jsx now takes an `onSelect` prop — wire it to a
- * `setFocusHotspot` state in the parent page (Dashboard.jsx /
- * AnalysisDetails.jsx) and pass that state down here.
+ * FIX (Section Q — "CRITICAL ISSUE: 1606 hotspot markers"): this used to
+ * render an unconditional <Marker> for every entry in
+ * `result.change_hotspots` — on a busy scene that's hundreds/thousands of
+ * circles burying the raster the map exists to show. Now:
+ *   - a `hotspots` prop lets the parent page pass the SAME filtered set
+ *     the hotspot list is currently showing (Section R — a hotspot
+ *     removed by a filter disappears from the map too); if omitted, falls
+ *     back to `result.change_hotspots` so this is still safe standalone.
+ *   - an independent "Markers" dropdown (Off / Top 10 / Top 50 / All)
+ *     caps how many of THOSE are actually drawn, defaulting to Top 10 —
+ *     the map is legible out of the box, and the user opts into more.
+ *   - the currently-selected hotspot (focusHotspot) gets a visually
+ *     distinct marker so it's easy to spot even among 50 others.
  *
- * Backend/API: UNCHANGED. This only consumes fields your API already
- * returns (`maps`, `center_lat/lon`, `image_size`, `change_hotspots`).
+ * FIX (Section G/H/I/J — legend UX): the always-on legend box is now a
+ * small "Legend" toggle button by default; opening it reveals a compact,
+ * max-height, scrollable dark panel that never meaningfully covers the
+ * map (see MapLegendToggle.jsx). Applies to all three map legends
+ * (Transitions / Change / Confidence) via the same shared component.
  *
- * FIX (transition legend): the transitionMap legend used to be a fixed
- * 6-entry array that could disagree with what predict.py actually
- * painted on the PNG (any transition not in the list rendered gray with
- * no legend entry, and "→ Water" was missing its source class). The
- * legend is now built dynamically from `result.transition_stats`, colored
- * via `getTransitionColor()` — the same deterministic color predict.py
- * used for the map pixels themselves (via `result.transition_colors`) —
- * so map, legend, and table can never disagree again.
+ * FIX (Section C/AH — dropdown): the layer tabs above the map were
+ * already plain buttons (not a native <select>), so no change needed
+ * there; the new Markers control below uses the shared dark Dropdown.
  *
- * Requires: `npm install leaflet react-leaflet`
+ * Backend/API: UNCHANGED. Only consumes fields the API already returns.
  */
 
 import { useState, useMemo, useRef } from "react";
@@ -32,9 +37,12 @@ import { MapContainer, TileLayer, ImageOverlay, Marker, Popup, useMap, useMapEve
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { motion, AnimatePresence } from "framer-motion";
-import { Map, Layers, ArrowLeftRight, Gauge, Maximize2, Minimize2, Crosshair, Flame } from "lucide-react";
+import { Map, Layers, ArrowLeftRight, Gauge, Maximize2, Minimize2, Crosshair, Flame, MapPinned } from "lucide-react";
 import { approximateBounds } from "../utils/geoBounds";
 import { buildTransitionLegend } from "../utils/transitionColors";
+import { sortHotspotsByArea, sliceForMarkers, MARKER_LIMIT, MARKER_LIMIT_OPTIONS } from "../utils/hotspotFilters";
+import Dropdown from "./ui/Dropdown";
+import MapLegendToggle from "./MapLegendToggle";
 
 // Leaflet's default marker icon paths break under most bundlers (Vite
 // included) because it references relative image paths that don't
@@ -49,9 +57,19 @@ L.Icon.Default.mergeOptions({
 
 const hotspotIcon = new L.DivIcon({
   className: "",
-  html: `<div style="width:18px;height:18px;border-radius:50%;background:#EF4444;border:2px solid white;box-shadow:0 0 0 4px rgba(239,68,68,0.35)"></div>`,
-  iconSize: [18, 18],
-  iconAnchor: [9, 9],
+  html: `<div style="width:16px;height:16px;border-radius:50%;background:#EF4444;border:2px solid white;box-shadow:0 0 0 3px rgba(239,68,68,0.3)"></div>`,
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
+});
+
+// Distinct, larger marker for whichever hotspot is currently selected
+// (clicked from the list or from the map) — visible at a glance even
+// among 50 other markers.
+const hotspotIconSelected = new L.DivIcon({
+  className: "",
+  html: `<div style="width:24px;height:24px;border-radius:50%;background:#F97316;border:3px solid white;box-shadow:0 0 0 6px rgba(249,115,22,0.35);display:flex;align-items:center;justify-content:center"></div>`,
+  iconSize: [24, 24],
+  iconAnchor: [12, 12],
 });
 
 const TABS = [
@@ -63,9 +81,8 @@ const TABS = [
 ];
 
 // changeMap / confidenceMap legends are fixed 2-3 tier scales defined by
-// predict.py's coloring rules (Chunk 17 / Change 9) — genuinely static,
-// unlike the transition legend which depends on which transitions
-// actually occurred, so these stay as simple constants.
+// predict.py's coloring rules — genuinely static, unlike the transition
+// legend which depends on which transitions actually occurred.
 const STATIC_LEGENDS = {
   changeMap: [
     { color: "#EF4444", label: "Changed pixel" },
@@ -107,16 +124,28 @@ function MouseCoords() {
   );
 }
 
-export default function InteractiveMapViewer({ result, focusHotspot }) {
+/**
+ * @param {object} result - full analysis result
+ * @param {object} [focusHotspot] - currently selected hotspot (flies to it, distinct marker)
+ * @param {object[]} [hotspots] - the CURRENTLY FILTERED hotspot set (from
+ *   the same pipeline driving the list below) — if omitted, falls back to
+ *   result.change_hotspots so this still works if a caller doesn't wire
+ *   filters through.
+ * @param {(hotspot:object)=>void} [onSelectHotspot] - called when a
+ *   marker is clicked, so clicking the MAP can also update the LIST's
+ *   selection (two-way sync).
+ */
+export default function InteractiveMapViewer({ result, focusHotspot, hotspots, onSelectHotspot }) {
   const [active, setActive] = useState("changeMap");
   const [opacity, setOpacity] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [highlightedTransition, setHighlightedTransition] = useState(null);
+  const [markerLimit, setMarkerLimit] = useState(MARKER_LIMIT.TOP10);
   const containerRef = useRef(null);
 
   if (!result?.maps) return null;
 
-  const { maps, center_lat, center_lon, image_size, change_hotspots = [], transition_stats = [] } = result;
+  const { maps, center_lat, center_lon, image_size, transition_stats = [] } = result;
   const bounds = useMemo(
     () => approximateBounds(center_lat, center_lon, image_size),
     [center_lat, center_lon, image_size]
@@ -132,8 +161,20 @@ export default function InteractiveMapViewer({ result, focusHotspot }) {
     confidenceMap: "Confidence",
   };
 
+  // Section R — the SAME filtered set the hotspot list is currently
+  // showing (parent passes this down); falls back to the full unfiltered
+  // list if the caller didn't wire it, defensively still capped below.
+  const filteredHotspots = useMemo(
+    () => sortHotspotsByArea(hotspots ?? result.change_hotspots ?? []),
+    [hotspots, result.change_hotspots]
+  );
+  const visibleMarkers = useMemo(
+    () => sliceForMarkers(filteredHotspots, markerLimit),
+    [filteredHotspots, markerLimit]
+  );
+
   // Dynamic transition legend — every transition that actually occurred
-  // in THIS result, colored to match the PNG exactly (see file header).
+  // in THIS result, colored to match the PNG exactly.
   const transitionLegend = useMemo(
     () => buildTransitionLegend(result, transition_stats),
     [result, transition_stats]
@@ -170,7 +211,20 @@ export default function InteractiveMapViewer({ result, focusHotspot }) {
           </button>
         ))}
 
-        <div className="ml-auto flex items-center gap-2 pb-2">
+        <div className="ml-auto flex items-center gap-3 pb-2 flex-wrap">
+          {/* Hotspot marker cap — Section Q fix */}
+          <div className="flex items-center gap-1.5">
+            <MapPinned size={11} className="text-[#777]" />
+            <span className="text-[10px] text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>Markers</span>
+            <Dropdown
+              value={markerLimit}
+              onChange={setMarkerLimit}
+              options={MARKER_LIMIT_OPTIONS}
+              ariaLabel="Hotspot marker display limit"
+              minWidth={90}
+              buttonClassName="py-1"
+            />
+          </div>
           {/* Opacity slider */}
           <div className="hidden sm:flex items-center gap-1.5 px-2">
             <span className="text-[10px] text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>Opacity</span>
@@ -204,64 +258,53 @@ export default function InteractiveMapViewer({ result, focusHotspot }) {
           />
           <ImageOverlay url={maps[active]} bounds={bounds} opacity={opacity} />
 
-          {/* Prompt 5: hotspot markers, click -> popup with details */}
-          {change_hotspots.map((h, i) =>
-            h.lat != null && h.lon != null ? (
-              <Marker key={i} position={[h.lat, h.lon]} icon={hotspotIcon}>
+          {/* Capped hotspot markers — see visibleMarkers above */}
+          {visibleMarkers.map((h, i) => {
+            const isSelected = focusHotspot && focusHotspot.lat === h.lat && focusHotspot.lon === h.lon;
+            return h.lat != null && h.lon != null ? (
+              <Marker
+                key={i}
+                position={[h.lat, h.lon]}
+                icon={isSelected ? hotspotIconSelected : hotspotIcon}
+                eventHandlers={onSelectHotspot ? { click: () => onSelectHotspot(h) } : undefined}
+              >
                 <Popup>
                   <div style={{ fontFamily: "Inter, sans-serif", fontSize: 12, minWidth: 160 }}>
                     <p style={{ fontWeight: 700, marginBottom: 4 }}>{h.transition}</p>
                     <p>Area: <b>{h.area_ha?.toFixed(2)} ha</b></p>
                     <p>Confidence: <b>{h.confidence?.toFixed(1)}%</b></p>
+                    {h.is_policy_sensitive && (
+                      <p style={{ color: "#fb923c", fontWeight: 700, marginTop: 4 }}>POLICY-SENSITIVE</p>
+                    )}
                   </div>
                 </Popup>
               </Marker>
-            ) : null
-          )}
+            ) : null;
+          })}
 
           <FlyToHotspot hotspot={focusHotspot} />
           <MouseCoords />
         </MapContainer>
 
-        {/* Legend overlay — dynamic for Transitions tab (requirement 12/14:
-            click a legend row to highlight that transition and de-emphasize
-            the others via opacity, without touching map data/pixels). */}
-        {legend && legend.length > 0 && (
-          <div
-            className="absolute bottom-3 right-3 z-[1000] rounded-xl px-3 py-2 flex flex-col gap-1.5 max-h-[220px] overflow-y-auto"
-            style={{ background: "rgba(5,5,5,0.75)", border: "1px solid rgba(255,255,255,0.1)", backdropFilter: "blur(8px)" }}
-          >
-            {legend.map(({ color, label }) => {
-              const isTransitionTab = active === "transitionMap";
-              const dimmed = isTransitionTab && highlightedTransition && highlightedTransition !== label;
-              return (
-                <div
-                  key={label}
-                  onClick={isTransitionTab ? () => setHighlightedTransition(highlightedTransition === label ? null : label) : undefined}
-                  className="flex items-center gap-2 text-xs text-white"
-                  style={{
-                    fontFamily: "Inter, sans-serif",
-                    cursor: isTransitionTab ? "pointer" : "default",
-                    opacity: dimmed ? 0.35 : 1,
-                    transition: "opacity 0.15s",
-                  }}
-                >
-                  <span className="w-3 h-3 rounded-sm shrink-0" style={{ background: color, border: "1px solid rgba(255,255,255,0.2)" }} />
-                  {label}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        {/* Legend — collapsed by default, never covers the raster */}
+        <MapLegendToggle
+          legend={legend}
+          title={tabLabels[active] ?? "Legend"}
+          highlighted={active === "transitionMap" ? highlightedTransition : null}
+          onHighlight={active === "transitionMap" ? setHighlightedTransition : undefined}
+        />
 
         {focusHotspot && (
-          <div className="absolute top-3 left-3 z-[1000] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px]" style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.3)", color: "#f87171", fontFamily: "Inter, sans-serif" }}>
+          <div className="absolute top-3 left-3 z-[1000] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px]" style={{ background: "rgba(249,115,22,0.15)", border: "1px solid rgba(249,115,22,0.3)", color: "#fb923c", fontFamily: "Inter, sans-serif" }}>
             <Crosshair size={11} /> Focused on hotspot
           </div>
         )}
-        {change_hotspots.length > 0 && !focusHotspot && (
+        {!focusHotspot && filteredHotspots.length > 0 && (
           <div className="absolute top-3 left-3 z-[1000] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px]" style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)", color: "#A1A1AA", fontFamily: "Inter, sans-serif" }}>
-            <Flame size={11} className="text-orange-400" /> {change_hotspots.length} hotspots — click a marker or a row below
+            <Flame size={11} className="text-orange-400" />
+            {visibleMarkers.length < filteredHotspots.length
+              ? `Showing ${visibleMarkers.length} of ${filteredHotspots.length} matching hotspots`
+              : `${filteredHotspots.length} hotspots — click a marker or a row below`}
           </div>
         )}
       </div>

@@ -9,18 +9,30 @@
  *                            key metrics, NDVI/NDBI evidence, and top
  *                            transitions
  *
- * FIX (Change Hotspots feature): the GeoJSON export's per-hotspot
- * properties now also include `percentage` and `is_policy_sensitive` —
- * both already present on `result.change_hotspots[]` records from
- * predict.py (Change 26) — so anyone opening the exported file in QGIS/
- * a GIS tool can filter/symbolize by policy-sensitivity there too. No
- * other export logic changed.
+ * FIX (Section C — "MAIN PROBLEM 1"): the GeoTIFF layer picker used to be
+ * a native <select>, which is the exact control the white-popup bug
+ * report was about. Swapped for the shared dark Dropdown component — same
+ * options/behavior, consistent dark styling everywhere in the app now.
+ *
+ * The GeoJSON export's per-hotspot properties include `percentage` and
+ * `is_policy_sensitive` (already computed by predict.py) so anyone
+ * opening the exported file in QGIS/a GIS tool can filter/symbolize by
+ * policy-sensitivity there too.
  */
 
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { Download, FileImage, FileSpreadsheet, FileText, Check, Globe2, Layers3, Map as MapIcon } from "lucide-react";
 import { exportGeoTiffFile, exportShapefileZip } from "../config/api";
+import Dropdown from "./ui/Dropdown";
+
+const GEOTIFF_LAYER_OPTIONS = [
+  { value: "changeMap", label: "Change" },
+  { value: "transitionMap", label: "Transitions" },
+  { value: "confidenceMap", label: "Confidence" },
+  { value: "beforeMap", label: "Before" },
+  { value: "afterMap", label: "After" },
+];
 
 function triggerDownload(href, filename) {
   const a = document.createElement("a");
@@ -66,9 +78,9 @@ function downloadTransitionCSV(result) {
   return true;
 }
 
-// Prompt 9 — GeoJSON, purely client-side: result.change_hotspots already
-// has lat/lon/area/confidence/transition, so there's no reason to round-
-// trip this through the backend at all.
+// GeoJSON, purely client-side: result.change_hotspots already has
+// lat/lon/area/confidence/transition, so there's no reason to round-trip
+// this through the backend at all.
 function downloadHotspotsGeoJSON(result) {
   const hotspots = result?.change_hotspots || [];
   if (!hotspots.length) return false;
@@ -92,7 +104,6 @@ function downloadHotspotsGeoJSON(result) {
           confidence: h.confidence,
           from_class: h.from_class,
           to_class: h.to_class,
-          // Change 26 — already computed by predict.py, just surfaced here.
           percentage: h.percentage,
           is_policy_sensitive: h.is_policy_sensitive,
         },
@@ -106,9 +117,9 @@ function downloadHotspotsGeoJSON(result) {
   return true;
 }
 
-// Prompt 9 — GeoTIFF, via Node -> Flask export_api.py. `layer` picks which
-// of the already-rendered maps to georeference and export (defaults to
-// the change mask, the most commonly-needed layer for GIS work).
+// GeoTIFF, via Node -> Flask export_api.py. `layer` picks which of the
+// already-rendered maps to georeference and export (defaults to the
+// change mask, the most commonly-needed layer for GIS work).
 async function downloadGeoTiff(result, layer = "changeMap") {
   const { data } = await exportGeoTiffFile(result, layer);
   const url = URL.createObjectURL(data);
@@ -117,8 +128,8 @@ async function downloadGeoTiff(result, layer = "changeMap") {
   return true;
 }
 
-// Prompt 9 — Shapefile (zipped .shp/.shx/.dbf/.prj) of change hotspots,
-// via Node -> Flask export_api.py.
+// Shapefile (zipped .shp/.shx/.dbf/.prj) of change hotspots, via Node ->
+// Flask export_api.py.
 async function downloadShapefile(result) {
   const { data } = await exportShapefileZip(result);
   const url = URL.createObjectURL(data);
@@ -283,7 +294,7 @@ export default function DownloadPanel({ result }) {
         backdropFilter: "blur(20px)",
       }}
     >
-      <div className="flex items-center gap-3 mb-5">
+      <div className="flex items-center gap-3 mb-5 flex-wrap">
         <motion.div
           className="w-9 h-9 rounded-xl flex items-center justify-center"
           style={{ background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.2)" }}
@@ -291,7 +302,7 @@ export default function DownloadPanel({ result }) {
         >
           <Download size={16} className="text-red-400" />
         </motion.div>
-        <div className="flex-1">
+        <div className="flex-1 min-w-[160px]">
           <h3 className="text-sm font-semibold text-white" style={{ fontFamily: "Poppins, sans-serif" }}>
             Export Results
           </h3>
@@ -303,18 +314,13 @@ export default function DownloadPanel({ result }) {
         {/* GeoTIFF layer picker — which rendered map to georeference/export */}
         <div className="hidden sm:flex items-center gap-1.5">
           <span className="text-[10px] text-[#777]" style={{ fontFamily: "Inter, sans-serif" }}>GeoTIFF layer</span>
-          <select
+          <Dropdown
             value={geoTiffLayer}
-            onChange={(e) => setGeoTiffLayer(e.target.value)}
-            className="text-xs rounded-lg px-2 py-1.5 text-white focus:outline-none cursor-pointer"
-            style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
-          >
-            <option value="changeMap">Change</option>
-            <option value="transitionMap">Transitions</option>
-            <option value="confidenceMap">Confidence</option>
-            <option value="beforeMap">Before</option>
-            <option value="afterMap">After</option>
-          </select>
+            onChange={setGeoTiffLayer}
+            options={GEOTIFF_LAYER_OPTIONS}
+            ariaLabel="GeoTIFF export layer"
+            minWidth={110}
+          />
         </div>
       </div>
 

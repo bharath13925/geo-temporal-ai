@@ -1,22 +1,28 @@
 /**
- * MapViewer.jsx  —  Chunk 17 (Visualization Maps)
- * =================================================
+ * MapViewer.jsx  —  "Classic Tabs" static map viewer
+ * ======================================================
  * Displays the 5 base-64 PNG maps returned by the Python service:
  *   beforeMap, afterMap, changeMap, transitionMap, confidenceMap
  *
- * FIX (transition legend): same bug/fix as InteractiveMapViewer.jsx — the
- * transitionMap legend is now built dynamically from `result.transition_
- * stats`/`result.transition_colors` instead of a fixed ~6-entry array, so
- * this "Classic Tabs" viewer never disagrees with the map pixels or the
- * TransitionTable again. Requires `result` (not just `maps`) as a prop now
- * so it can read transition_stats/transition_colors — callers already
- * have the full result object available (Dashboard.jsx / AnalysisDetails.jsx).
+ * FIX (Section G) — the legend used to be a permanently-visible box in
+ * the bottom-left corner of the image. Replaced with the same compact
+ * collapsible Legend toggle used by InteractiveMapViewer.jsx
+ * (MapLegendToggle.jsx), for a consistent UX and so it never meaningfully
+ * covers the image, especially in "All Transitions" mode where the
+ * legend can otherwise grow long.
+ *
+ * Dynamic transition legend (unchanged from the previous fix): built from
+ * `result.transition_stats`/`result.transition_colors` instead of a
+ * fixed array, so it can never disagree with the map pixels or the
+ * TransitionTable. `result` is an optional prop; omitting it just hides
+ * the transition legend (fully backwards compatible).
  */
 
 import { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Map, Layers, ArrowLeftRight, Gauge } from "lucide-react";
 import { buildTransitionLegend } from "../utils/transitionColors";
+import MapLegendToggle from "./MapLegendToggle";
 
 const TABS = [
   { key: "beforeMap",     label: "Before",      icon: Map,          color: "#A1A1AA" },
@@ -36,23 +42,23 @@ const STATIC_LEGENDS = {
     { color: "#1e1e28", label: "No change" },
   ],
   confidenceMap: [
-    { color: "#111", label: "Low confidence" },
-    { color: "#888", label: "Medium" },
-    { color: "#FFF", label: "High confidence" },
+    { color: "#c83232", label: "Low confidence" },
+    { color: "#dcb400", label: "Medium" },
+    { color: "#32b450", label: "High confidence" },
   ],
 };
 
 /**
- * @param {object} maps - result.maps (base64 PNGs) — unchanged prop
- * @param {number} yearStart / yearEnd - unchanged props
+ * @param {object} maps - result.maps (base64 PNGs)
+ * @param {number} yearStart / yearEnd
  * @param {object} [result] - full result object, used only to build the
- *   dynamic transition legend (falls back to no legend if not passed, so
- *   this stays backwards-compatible with any existing caller).
+ *   dynamic transition legend (falls back to no legend if omitted).
  * @param {object[]} [transitionStats] - result.transition_stats, if the
  *   caller prefers to pass it directly instead of the full result.
  */
 export default function MapViewer({ maps, yearStart, yearEnd, result, transitionStats }) {
   const [active, setActive] = useState("changeMap");
+  const [highlightedTransition, setHighlightedTransition] = useState(null);
 
   if (!maps) return null;
 
@@ -142,31 +148,14 @@ export default function MapViewer({ maps, yearStart, yearEnd, result, transition
               </div>
             )}
 
-            {/* Legend overlay */}
-            {legend && legend.length > 0 && (
-              <div
-                className="absolute bottom-3 left-3 rounded-xl px-3 py-2 flex flex-col gap-1.5 max-h-[220px] overflow-y-auto"
-                style={{
-                  background: "rgba(5,5,5,0.75)",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                  backdropFilter: "blur(8px)",
-                }}
-              >
-                {legend.map(({ color, label }) => (
-                  <div
-                    key={label}
-                    className="flex items-center gap-2 text-xs text-white"
-                    style={{ fontFamily: "Inter, sans-serif" }}
-                  >
-                    <span
-                      className="w-3 h-3 rounded-sm shrink-0"
-                      style={{ background: color, border: "1px solid rgba(255,255,255,0.2)" }}
-                    />
-                    {label}
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* Legend toggle — collapsed by default, never covers the image */}
+            <MapLegendToggle
+              legend={legend}
+              title={tabLabels[active] ?? "Legend"}
+              highlighted={active === "transitionMap" ? highlightedTransition : null}
+              onHighlight={active === "transitionMap" ? setHighlightedTransition : undefined}
+              position="top-3 right-3"
+            />
           </motion.div>
         </AnimatePresence>
       </div>

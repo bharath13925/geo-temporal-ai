@@ -1,20 +1,27 @@
 /**
  * HotspotControls.jsx
  * ======================
- * "Hotspot Type" + "Ranking" controls for the Change Hotspots section
- * (Section 15's recommended layout). Purely presentational — all actual
- * filtering logic lives in utils/hotspotFilters.js. Selecting any option
- * here only updates local React state in the parent page; it never calls
- * the API, so it can never trigger inference (Section 13).
+ * "Hotspot Type" + "Transition" controls for the Change Hotspots section
+ * (Section O's recommended layout — two INDEPENDENT dropdowns, not one
+ * merged list). Both are the custom dark Dropdown component (see
+ * components/ui/Dropdown.jsx) — no native <select>, so no white popup.
+ *
+ * Purely presentational: selecting anything here only updates local
+ * React state in the parent page via the passed callbacks — it never
+ * calls the API, so it can never trigger inference (Section AE/13).
  *
  * The existing Confidence filter (ConfidenceFilter.jsx) is rendered
- * separately by the parent, unchanged, right alongside this component —
- * per the instruction not to touch existing confidence filtering.
+ * separately by the parent, unchanged — per the instruction not to touch
+ * confidence classification/thresholds.
  */
 
 import { useState } from "react";
-import { Layers, Info, ListFilter } from "lucide-react";
-import { getHotspotTypeOptions, HOTSPOT_TYPE, RANKING_MODE, POLICY_SENSITIVE_TOOLTIP } from "../utils/hotspotFilters";
+import { Layers, Info, ArrowRightLeft } from "lucide-react";
+import Dropdown from "./ui/Dropdown";
+import { getTransitionColor } from "../utils/transitionColors";
+import {
+  HOTSPOT_MODE, HOTSPOT_MODE_OPTIONS, getTransitionFilterOptions, POLICY_SENSITIVE_TOOLTIP,
+} from "../utils/hotspotFilters";
 
 function PolicySensitiveTooltip() {
   const [open, setOpen] = useState(false);
@@ -54,15 +61,23 @@ function PolicySensitiveTooltip() {
 
 /**
  * @param {object[]} hotspots - result.change_hotspots (full, unfiltered) —
- *   used only to build the dynamic transition-type dropdown options.
- * @param {string} hotspotType - current HOTSPOT_TYPE value or transition label
- * @param {(v:string)=>void} onHotspotTypeChange
- * @param {string} rankingMode - RANKING_MODE.TOP10 | RANKING_MODE.ALL
- * @param {(v:string)=>void} onRankingChange
+ *   used only to build the dynamic transition-dropdown options.
+ * @param {object} [result] - full result, used only to color-match the
+ *   Transition dropdown's swatches to the map/legend/table.
+ * @param {string} hotspotMode - one of HOTSPOT_MODE
+ * @param {(v:string)=>void} onHotspotModeChange
+ * @param {string} hotspotTransition - a transition label, or "all"
+ * @param {(v:string)=>void} onHotspotTransitionChange
  */
-export default function HotspotControls({ hotspots = [], hotspotType, onHotspotTypeChange, rankingMode, onRankingChange }) {
-  const options = getHotspotTypeOptions(hotspots);
-  const rankingDisabled = hotspotType === HOTSPOT_TYPE.TOP10;
+export default function HotspotControls({
+  hotspots = [], result = null,
+  hotspotMode, onHotspotModeChange,
+  hotspotTransition, onHotspotTransitionChange,
+}) {
+  const transitionOptions = getTransitionFilterOptions(hotspots).map((o) => ({
+    ...o,
+    color: o.value === "all" ? undefined : getTransitionColor(result, o.value),
+  }));
 
   return (
     <div className="flex flex-wrap items-center gap-4">
@@ -71,36 +86,29 @@ export default function HotspotControls({ hotspots = [], hotspotType, onHotspotT
         <span className="flex items-center gap-1.5 text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
           <Layers size={12} /> Hotspot Type:
         </span>
-        <select
-          value={hotspotType}
-          onChange={(e) => onHotspotTypeChange(e.target.value)}
-          className="text-xs rounded-lg px-3 py-1.5 text-white cursor-pointer focus:outline-none max-w-[240px]"
-          style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
-        >
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
-          ))}
-        </select>
-        {hotspotType === HOTSPOT_TYPE.POLICY_SENSITIVE && <PolicySensitiveTooltip />}
+        <Dropdown
+          value={hotspotMode}
+          onChange={onHotspotModeChange}
+          options={HOTSPOT_MODE_OPTIONS}
+          ariaLabel="Hotspot type"
+        />
+        {hotspotMode === HOTSPOT_MODE.POLICY_SENSITIVE && <PolicySensitiveTooltip />}
       </div>
 
-      {/* Ranking */}
-      <div className="flex items-center gap-2">
-        <span className="flex items-center gap-1.5 text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
-          <ListFilter size={12} /> Ranking:
-        </span>
-        <select
-          value={rankingDisabled ? RANKING_MODE.TOP10 : rankingMode}
-          onChange={(e) => onRankingChange(e.target.value)}
-          disabled={rankingDisabled}
-          title={rankingDisabled ? '"Top 10 Overall" always shows the top 10 by area' : undefined}
-          className="text-xs rounded-lg px-3 py-1.5 text-white cursor-pointer focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed"
-          style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", fontFamily: "Inter, sans-serif" }}
-        >
-          <option value={RANKING_MODE.TOP10}>Top 10 by Area</option>
-          <option value={RANKING_MODE.ALL}>All</option>
-        </select>
-      </div>
+      {/* Transition */}
+      {transitionOptions.length > 1 && (
+        <div className="flex items-center gap-2">
+          <span className="flex items-center gap-1.5 text-xs text-[#A1A1AA]" style={{ fontFamily: "Inter, sans-serif" }}>
+            <ArrowRightLeft size={12} /> Transition:
+          </span>
+          <Dropdown
+            value={hotspotTransition}
+            onChange={onHotspotTransitionChange}
+            options={transitionOptions}
+            ariaLabel="Hotspot transition filter"
+          />
+        </div>
+      )}
     </div>
   );
 }
