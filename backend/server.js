@@ -10,28 +10,51 @@ const { initMlSocketRelay } = require("./sockets/mlSocketRelay");
 
 const PORT = process.env.PORT || 5000;
 
-// Prompt 2 — Socket.IO needs a raw http.Server (not the Express app
-// directly) so it can hijack the upgrade handshake for WebSocket
-// connections while Express keeps handling normal HTTP requests on the
-// exact same port.
+// ─────────────────────────────────────────────────────────────────────────────
+// HTTP SERVER
+// ─────────────────────────────────────────────────────────────────────────────
+
 const server = http.createServer(app);
 
+// ─────────────────────────────────────────────────────────────────────────────
+// CORS ORIGINS
+// ─────────────────────────────────────────────────────────────────────────────
+
 const allowedOrigins = [
-  process.env.CLIENT_ORIGIN || "http://localhost:5173",
+  "https://geo-temporal-ai.vercel.app",
+  "http://localhost:5173",
   "http://localhost:3000",
 ];
+
+// Add CLIENT_ORIGIN from Render environment variables if provided
+if (
+  process.env.CLIENT_ORIGIN &&
+  !allowedOrigins.includes(process.env.CLIENT_ORIGIN)
+) {
+  allowedOrigins.push(process.env.CLIENT_ORIGIN);
+}
+
+console.log("Allowed origins:", allowedOrigins);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SOCKET.IO
+// ─────────────────────────────────────────────────────────────────────────────
 
 const io = new Server(server, {
   cors: {
     origin: allowedOrigins,
     credentials: true,
+    methods: ["GET", "POST"],
   },
 });
 
-// Make `io` reachable from controllers if ever needed (e.g. to emit
-// custom events outside the ml relay) without introducing a circular
-// require — controllers can do `req.app.get("io")`.
+// Make Socket.IO available to controllers through:
+// req.app.get("io")
 app.set("io", io);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// START SERVER
+// ─────────────────────────────────────────────────────────────────────────────
 
 const startServer = async () => {
   try {
@@ -41,31 +64,60 @@ const startServer = async () => {
     // 2. Initialize Firebase Admin
     initFirebaseAdmin();
 
-    // 3. Wire up the Python <-> Node <-> React progress relay
+    // 3. Initialize Python ML socket relay
     initMlSocketRelay(io);
 
-    // 4. Start HTTP + WebSocket server (same port)
+    // 4. Start HTTP + WebSocket server
     server.listen(PORT, () => {
-      console.log(`\n🚀 GeoTemporal AI server running on port ${PORT}`);
-      console.log(`   Environment : ${process.env.NODE_ENV || "development"}`);
-      console.log(`   Health check: http://localhost:${PORT}/health`);
-      console.log(`   Auth API    : http://localhost:${PORT}/api/auth`);
-      console.log(`   Socket.IO   : ws://localhost:${PORT}\n`);
+      console.log("\n========================================");
+      console.log("🚀 GeoTemporal AI Server Started");
+      console.log("========================================");
+      console.log(`Port        : ${PORT}`);
+      console.log(
+        `Environment : ${process.env.NODE_ENV || "development"}`
+      );
+      console.log(`Client      : ${process.env.CLIENT_ORIGIN || "not set"}`);
+      console.log(
+        `Health      : http://localhost:${PORT}/health`
+      );
+      console.log(
+        `Auth API    : http://localhost:${PORT}/api/auth`
+      );
+      console.log(
+        `Socket.IO   : ws://localhost:${PORT}`
+      );
+      console.log("========================================\n");
     });
   } catch (error) {
-    console.error("Fatal startup error:", error.message);
+    console.error("❌ Fatal startup error:", error);
     process.exit(1);
   }
 };
 
-// Graceful shutdown
+// ─────────────────────────────────────────────────────────────────────────────
+// GRACEFUL SHUTDOWN
+// ─────────────────────────────────────────────────────────────────────────────
+
 process.on("SIGTERM", () => {
   console.log("SIGTERM received — shutting down gracefully.");
-  process.exit(0);
+
+  server.close(() => {
+    console.log("HTTP server closed.");
+    process.exit(0);
+  });
 });
+
 process.on("SIGINT", () => {
   console.log("SIGINT received — shutting down gracefully.");
-  process.exit(0);
+
+  server.close(() => {
+    console.log("HTTP server closed.");
+    process.exit(0);
+  });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RUN
+// ─────────────────────────────────────────────────────────────────────────────
 
 startServer();
