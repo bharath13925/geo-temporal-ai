@@ -12,6 +12,23 @@
  * the same map, both images always line up — dragging just reveals more
  * or less of the "after" pane over the "before" pane beneath it.
  *
+ * FIX (Swipe Compare not working): AfterPane used to create the Leaflet
+ * pane ("swipeAfterPane") inside a useEffect, but rendered
+ * <ImageOverlay pane="swipeAfterPane" /> on the SAME initial render —
+ * before that effect had run. Leaflet's ImageOverlay looks up the pane
+ * by name as soon as it mounts; since the pane didn't exist yet, the
+ * layer failed to attach and nothing showed up (no visible error, it
+ * just silently never rendered/updated). Now the pane is created first,
+ * a `paneReady` state flips once it exists, and the ImageOverlay only
+ * renders after that — guaranteeing the pane is there before Leaflet
+ * looks for it.
+ *
+ * FIX (base map tiles — "API KEY REQUIRED" watermark): same root cause
+ * as InteractiveMapViewer.jsx — CARTO's anonymous `{s}.basemaps.cartocdn.com`
+ * endpoint now requires an account/API key. Swapped for Esri's
+ * World_Dark_Gray_Base canvas basemap, which needs no key. Note Esri's
+ * tile template is {z}/{y}/{x} (y before x), unlike CARTO's {z}/{x}/{y}.
+ *
  * Backend/API: UNCHANGED — reuses maps.beforeMap / maps.afterMap already
  * returned by predict.py.
  */
@@ -23,18 +40,29 @@ import { motion } from "framer-motion";
 import { GitCompareArrows } from "lucide-react";
 import { approximateBounds } from "../utils/geoBounds";
 
+// FIX — no-API-key-required dark basemap (see header note above).
+const BASEMAP_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+const BASEMAP_ATTRIBUTION =
+  '&copy; <a href="https://www.esri.com/">Esri</a> — Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community';
+
 function AfterPane({ bounds, url, splitPct }) {
   const map = useMap();
   const paneRef = useRef(null);
+  // FIX — don't render the ImageOverlay until the pane genuinely exists.
+  // Leaflet layers resolve their `pane` option synchronously on mount;
+  // creating the pane in a *later* effect than the overlay's own mount
+  // is a race the overlay always loses.
+  const [paneReady, setPaneReady] = useState(false);
 
   useEffect(() => {
-    if (!map.getPane("swipeAfterPane")) {
-      const pane = map.createPane("swipeAfterPane");
+    let pane = map.getPane("swipeAfterPane");
+    if (!pane) {
+      pane = map.createPane("swipeAfterPane");
       pane.style.zIndex = 450; // above tile (200) and default overlay (400) panes
-      paneRef.current = pane;
-    } else {
-      paneRef.current = map.getPane("swipeAfterPane");
+      pane.style.pointerEvents = "none"; // never steal drag/click from the map surface
     }
+    paneRef.current = pane;
+    setPaneReady(true);
   }, [map]);
 
   useEffect(() => {
@@ -44,7 +72,9 @@ function AfterPane({ bounds, url, splitPct }) {
       // letting the before-image pane underneath show through.
       paneRef.current.style.clipPath = `inset(0 ${100 - splitPct}% 0 0)`;
     }
-  }, [splitPct]);
+  }, [splitPct, paneReady]);
+
+  if (!paneReady) return null;
 
   return <ImageOverlay url={url} bounds={bounds} pane="swipeAfterPane" />;
 }
@@ -113,7 +143,7 @@ export default function SwipeCompareMap({ result }) {
         onTouchEnd={handlePointerUp}
       >
         <MapContainer bounds={bounds} style={{ height: "100%", width: "100%", background: "#0a0a0f" }} scrollWheelZoom dragging={false} zoomControl={false} doubleClickZoom={false} touchZoom={false} boxZoom={false} keyboard={false}>
-          <TileLayer url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" attribution='&copy; CARTO' />
+          <TileLayer url={BASEMAP_URL} attribution={BASEMAP_ATTRIBUTION} />
           {/* Before = base layer, always fully visible underneath */}
           <ImageOverlay url={result.maps.beforeMap} bounds={bounds} />
           {/* After = clipped pane revealed left-to-right by splitPct */}

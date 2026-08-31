@@ -29,6 +29,16 @@
  * already plain buttons (not a native <select>), so no change needed
  * there; the new Markers control below uses the shared dark Dropdown.
  *
+ * FIX (base map tiles — "API KEY REQUIRED" watermark): the old tile
+ * source (`{s}.basemaps.cartocdn.com/dark_all/...`) is CARTO's anonymous
+ * raster endpoint, which CARTO now gates behind an account/API key for
+ * new usage — that's exactly what painted "API KEY REQUIRED" across the
+ * map. Swapped for Esri's World_Dark_Gray_Base canvas basemap
+ * (server.arcgisonline.com), which is a genuinely public, no-signup,
+ * no-key tile service and keeps the same dark aesthetic. Note Esri's tile
+ * URL template is {z}/{y}/{x} (y before x) — different order than CARTO's
+ * {z}/{x}/{y}, so this isn't a drop-in string swap, it's a template change.
+ *
  * Backend/API: UNCHANGED. Only consumes fields the API already returns.
  */
 
@@ -54,6 +64,14 @@ L.Icon.Default.mergeOptions({
   iconUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png",
   shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
 });
+
+// FIX — no-API-key-required dark basemap. Esri's "World Dark Gray Base"
+// canvas is publicly served without an account/token, matching the app's
+// dark UI. Its URL template uses {z}/{y}/{x} (note the order), NOT
+// {z}/{x}/{y} like CARTO's endpoint used.
+const BASEMAP_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
+const BASEMAP_ATTRIBUTION =
+  '&copy; <a href="https://www.esri.com/">Esri</a> — Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community';
 
 const hotspotIcon = new L.DivIcon({
   className: "",
@@ -253,8 +271,8 @@ export default function InteractiveMapViewer({ result, focusHotspot, hotspots, o
           scrollWheelZoom
         >
           <TileLayer
-            url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-            attribution='&copy; <a href="https://carto.com/attributions">CARTO</a>'
+            url={BASEMAP_URL}
+            attribution={BASEMAP_ATTRIBUTION}
           />
           <ImageOverlay url={maps[active]} bounds={bounds} opacity={opacity} />
 
